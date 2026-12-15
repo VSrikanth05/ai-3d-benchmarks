@@ -1,0 +1,2586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Four-Roofed Timber Pagoda</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0c0d11;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.172.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.172.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ============================================================================
+// 1. CONFIGURATION & HEIGHT TABLE (Units: metres, Y-up, +Z front, -Z rear)
+// ============================================================================
+const CFG = {
+  deckHalf: 16.0,          // 32 m across
+  deckChamfer: 4.5,        // chamfer cut on corners
+  deckTopY: 3.06,          // 18 * 0.17 m
+  stairRise: 0.17,
+  stairRun: 0.30,
+  stairSteps: 18,
+  mainStairWidth: 6.0,
+  sideStairWidth: 3.4,
+  rearStairWidth: 3.0,
+  fov35mm: 2 * Math.atan(24 / (2 * 35)) * (180 / Math.PI), // ~37.849 deg
+  roofs: [
+    { span: 22.0, collarSpan: 12.6, eaveY: 7.35,  curl: 1.05, rise: 3.30, collarY: 10.65, ridgeAmp: 0.24 },
+    { span: 18.0, collarSpan: 9.8,  eaveY: 14.15, curl: 0.92, rise: 2.85, collarY: 17.00, ridgeAmp: 0.20 },
+    { span: 14.0, collarSpan: 7.0,  eaveY: 20.05, curl: 0.80, rise: 2.60, collarY: 22.65, ridgeAmp: 0.17 },
+    { span: 10.0, collarSpan: 0.50, eaveY: 25.40, curl: 0.72, rise: 3.20, collarY: 28.60, ridgeAmp: 0.15 }
+  ],
+  storeys: [
+    // Upper 3 timber storeys seated solidly into the roof collar below
+    { floorY: 10.45, height: 3.70, coreHalf: 6.2, balconyHalf: 7.4, postsPerSide: 4 },
+    { floorY: 16.80, height: 3.25, coreHalf: 4.8, balconyHalf: 5.9, postsPerSide: 4 },
+    { floorY: 22.45, height: 2.95, coreHalf: 3.4, balconyHalf: 4.4, postsPerSide: 3 }
+  ],
+  finialBaseY: 28.52,
+  finialTopY: 32.10
+};
+
+// ============================================================================
+// 2. RENDERER, SCENE, POST-PROCESSING
+// ============================================================================
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  powerPreference: 'high-performance'
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0c10);
+scene.fog = new THREE.FogExp2(0x0b0c10, 0.0042);
+
+const camera = new THREE.PerspectiveCamera(
+  CFG.fov35mm,
+  window.innerWidth / window.innerHeight,
+  0.15,
+  260
+);
+
+const composerTarget = new THREE.WebGLRenderTarget(
+  window.innerWidth,
+  window.innerHeight,
+  { type: THREE.HalfFloatType, samples: 4 }
+);
+const composer = new EffectComposer(renderer, composerTarget);
+const renderPass = new RenderPass(scene, camera);
+composer.addPass(renderPass);
+
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(window.innerWidth, window.innerHeight),
+  0.34,  // subtle strength
+  0.48,  // radius
+  0.94   // high threshold so bloom is strictly limited to emissive lanterns & warm glow
+);
+composer.addPass(bloomPass);
+
+const outputPass = new OutputPass();
+composer.addPass(outputPass);
+
+// ============================================================================
+// 3. CALIBRATED PROCEDURAL PBR MATERIALS
+// ============================================================================
+function createMaterials() {
+  // 3A. Honey-amber varnished timber: #c98a4b, roughness 0.5, procedural ring grain
+  const timberMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xc98a4b),
+    roughness: 0.50,
+    metalness: 0.04
+  });
+  timberMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWoodPos;')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvec4 wpWood = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\nwpWood = instanceMatrix * wpWood;\n#endif\nvWoodPos = (modelMatrix * wpWood).xyz;'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `
+        #include <common>
+        varying vec3 vWoodPos;
+        float hash31(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.yzx + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+        float vnoise(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(hash31(i), hash31(i+vec3(1,0,0)), f.x),
+                mix(hash31(i+vec3(0,1,0)), hash31(i+vec3(1,1,0)), f.x), f.y),
+            mix(mix(hash31(i+vec3(0,0,1)), hash31(i+vec3(1,0,1)), f.x),
+                mix(hash31(i+vec3(0,1,1)), hash31(i+vec3(1,1,1)), f.x), f.y),
+            f.z
+          );
+        }
+      `)
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        vec3 wp = vWoodPos;
+        float warp = vnoise(wp * vec3(2.4, 0.55, 2.4)) * 0.55 + vnoise(wp * 6.0) * 0.14;
+        float radial = length(wp.xz * vec2(1.45, 1.15) + vec2(wp.y * 0.16, -wp.y * 0.12));
+        float rings = 0.5 + 0.5 * sin((radial * 34.0 + warp * 10.0) * 3.14159);
+        float fineFiber = vnoise(wp * vec3(24.0, 2.8, 24.0));
+        float grain = mix(rings, fineFiber, 0.34);
+        diffuseColor.rgb *= mix(0.86, 1.11, grain);
+      `)
+      .replace('#include <roughnessmap_fragment>', `
+        #include <roughnessmap_fragment>
+        float rVar = vnoise(vWoodPos * 3.5);
+        roughnessFactor = clamp(roughnessFactor + (rVar - 0.5) * 0.12, 0.34, 0.68);
+      `);
+  };
+
+  // Darker structural timber for underside eave brackets / beams / muntins
+  const darkTimberMat = timberMat.clone();
+  darkTimberMat.color = new THREE.Color(0x8e592c);
+  darkTimberMat.roughness = 0.56;
+  darkTimberMat.onBeforeCompile = timberMat.onBeforeCompile;
+
+  // Deck planks material: instanced per-plank color + per-instance grain offset
+  const deckPlankMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xffffff), // modulated by instanceColor (around #c98a4b)
+    roughness: 0.52,
+    metalness: 0.03
+  });
+  deckPlankMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPlankLocal;\nvarying float vPlankSeed;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vPlankLocal = transformed;
+        #ifdef USE_INSTANCING
+          vPlankSeed = instanceMatrix[3][0] * 1.37 + instanceMatrix[3][2] * 2.91;
+        #else
+          vPlankSeed = 0.0;
+        #endif`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `
+        #include <common>
+        varying vec3 vPlankLocal;
+        varying float vPlankSeed;
+        float pHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float pNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(pHash(i), pHash(i+vec2(1,0)), f.x),
+                     mix(pHash(i+vec2(0,1)), pHash(i+vec2(1,1)), f.x), f.y);
+        }
+      `)
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        vec2 gp = vec2(vPlankLocal.x * 2.2 + vPlankSeed * 0.7, vPlankLocal.z * 26.0 + vPlankSeed * 1.9);
+        float w = pNoise(gp * vec2(0.8, 1.4)) * 2.4;
+        float ring = 0.5 + 0.5 * sin((gp.y * 0.7 + w * 2.5));
+        float streak = pNoise(gp * vec2(0.4, 3.2));
+        diffuseColor.rgb *= mix(0.85, 1.11, mix(ring, streak, 0.35));
+      `);
+  };
+
+  // 3B. Roof tile material: #3d4658, roughness 0.4, closed-form (u, v) bump + anti-aliased courses
+  const roofTileMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(0x3d4658),
+    roughness: 0.40,
+    metalness: 0.08,
+    clearcoat: 0.18,
+    clearcoatRoughness: 0.44
+  });
+  roofTileMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aRoofSpan;\nvarying vec2 vRoofUv;\nvarying float vRoofSpan;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoofUv = uv;\nvRoofSpan = aRoofSpan;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `
+        #include <common>
+        varying vec2 vRoofUv;
+        varying float vRoofSpan;
+        float tileHash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+      `)
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        vec2 ruv = vRoofUv * 2.0 - 1.0;
+        float halfS = max(vRoofSpan * 0.5, 1.0);
+        float ax = abs(ruv.x);
+        float az = abs(ruv.y);
+        float useX = smoothstep(-0.025, 0.025, ax - az);
+        float slopeCoord = mix(az, ax, useX) * halfS;
+        float panCoord   = mix(ruv.x, ruv.y, useX) * halfS;
+
+        // Ceramic pan-and-cover barrel tile spacing (~0.24 m) and stepped course overlap (~0.27 m)
+        float panPhase = panCoord / 0.24;
+        float coursePhase = slopeCoord / 0.27;
+
+        float aaPan = 1.0 - smoothstep(0.28, 0.88, fwidth(panPhase));
+        float aaCourse = 1.0 - smoothstep(0.28, 0.88, fwidth(coursePhase));
+
+        // Cover barrel (narrower convex ridge) + concave pan trough
+        float panFr = fract(panPhase);
+        float barrelMask = smoothstep(0.22, 0.45, panFr) * (1.0 - smoothstep(0.55, 0.78, panFr));
+        float panProfile = mix(-0.12, 1.0, barrelMask);
+
+        // Stepped overlap course shadow at each tile row edge
+        float cFr = fract(coursePhase);
+        float overlapLip = smoothstep(0.0, 0.16, cFr);
+        float tileEdgeShadow = mix(0.42, 1.0, overlapLip) * (1.0 - 0.18 * smoothstep(0.84, 1.0, cFr));
+
+        // Subtle per-tile ceramic glaze variation
+        float tRnd = tileHash(vec2(floor(panPhase), floor(coursePhase)));
+        float tileTone = mix(0.91, 1.09, tRnd);
+
+        // Hip ridge mask along |x| == |z|
+        float diagDist = abs(ax - az) * halfS * 0.7071;
+        float ridgeMask = 1.0 - smoothstep(0.08, 0.20, diagDist);
+        float ridgeSeg = 0.5 + 0.5 * cos((max(ax, az) * halfS / 0.20) * 6.2831853);
+
+        float tileAO = mix(1.0, 0.76 + 0.24 * panProfile, aaPan);
+        tileAO *= mix(1.0, tileEdgeShadow, aaCourse);
+        tileAO *= mix(1.0, tileTone, min(aaPan, aaCourse));
+        tileAO = mix(tileAO, 0.70 + 0.30 * ridgeSeg, ridgeMask * aaCourse);
+        diffuseColor.rgb *= tileAO;
+      `)
+      .replace('#include <roughnessmap_fragment>', `
+        #include <roughnessmap_fragment>
+        vec2 ruvR = vRoofUv * 2.0 - 1.0;
+        float halfSR = max(vRoofSpan * 0.5, 1.0);
+        float useXR = smoothstep(-0.025, 0.025, abs(ruvR.x) - abs(ruvR.y));
+        float panR = mix(ruvR.x, ruvR.y, useXR) * halfSR / 0.24;
+        float courseR = mix(abs(ruvR.y), abs(ruvR.x), useXR) * halfSR / 0.27;
+        float aaR = 1.0 - smoothstep(0.28, 0.85, max(fwidth(panR), fwidth(courseR)));
+        float pf = fract(panR);
+        float crestR = smoothstep(0.25, 0.50, pf) * (1.0 - smoothstep(0.50, 0.75, pf));
+        roughnessFactor = clamp(roughnessFactor + mix(0.0, (0.4 - crestR) * 0.16, aaR), 0.28, 0.56);
+      `)
+      .replace('#include <normal_fragment_maps>', `
+        #include <normal_fragment_maps>
+        {
+          vec2 ruvN = vRoofUv * 2.0 - 1.0;
+          float halfSN = max(vRoofSpan * 0.5, 1.0);
+          float axN = abs(ruvN.x);
+          float azN = abs(ruvN.y);
+          float useXN = smoothstep(-0.025, 0.025, axN - azN);
+          float slopeCoordN = mix(azN, axN, useXN) * halfSN;
+          float panCoordN   = mix(ruvN.x, ruvN.y, useXN) * halfSN;
+
+          float panPhaseN = panCoordN / 0.24;
+          float coursePhaseN = slopeCoordN / 0.27;
+          float aaPanN = 1.0 - smoothstep(0.24, 0.82, fwidth(panPhaseN));
+          float aaCourseN = 1.0 - smoothstep(0.24, 0.82, fwidth(coursePhaseN));
+
+          // Barrel cover profile gradient (sharp semicircular cover + gentle concave pan)
+          float pfN = fract(panPhaseN);
+          float dHdPan = 0.0;
+          if (pfN > 0.22 && pfN < 0.78) {
+            float uBar = (pfN - 0.50) / 0.28;
+            dHdPan = -uBar * 0.55;
+          } else {
+            float uPan = pfN <= 0.22 ? (pfN / 0.22) : ((pfN - 1.0) / 0.22);
+            dHdPan = uPan * 0.12;
+          }
+          dHdPan *= aaPanN;
+
+          // Stepped overlap course slope: sharp lip at cfN ~ 0.07, gentle pitch along the tile body
+          float cfN = fract(coursePhaseN);
+          float lipSlope = exp(-pow((cfN - 0.065) / 0.045, 2.0)) * 0.85 - 0.14;
+          float dHdSlope = lipSlope * aaCourseN;
+
+          float diagD = abs(axN - azN) * halfSN * 0.7071;
+          float rMask = 1.0 - smoothstep(0.07, 0.19, diagD);
+
+          vec3 dPdx = dFdx(vViewPosition);
+          vec3 dPdy = dFdy(vViewPosition);
+          vec2 dSlope = vec2(dFdx(slopeCoordN), dFdy(slopeCoordN));
+          vec2 dPan   = vec2(dFdx(panCoordN), dFdy(panCoordN));
+
+          float hX = dHdPan * dPan.x + dHdSlope * dSlope.x;
+          float hY = dHdPan * dPan.y + dHdSlope * dSlope.y;
+          vec3 r1 = cross(dPdy, normal);
+          vec3 r2 = cross(normal, dPdx);
+          float det = dot(dPdx, r1);
+          if (abs(det) > 1e-8) {
+            vec3 worldGrad = (r1 * hX + r2 * hY) / det;
+            normal = normalize(normal - worldGrad * mix(0.55, 0.12, rMask));
+          }
+        }
+      `);
+  };
+
+  // 3C. Stone material: #8a8a84, roughness 0.85, subtle procedural grain
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x8a8a84),
+    roughness: 0.85,
+    metalness: 0.04
+  });
+  stoneMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vStonePos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStonePos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `
+        #include <common>
+        varying vec3 vStonePos;
+        float sHash(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.yzx + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+        float sNoise(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(sHash(i), sHash(i+vec3(1,0,0)), f.x),
+                mix(sHash(i+vec3(0,1,0)), sHash(i+vec3(1,1,0)), f.x), f.y),
+            mix(mix(sHash(i+vec3(0,0,1)), sHash(i+vec3(1,0,1)), f.x),
+                mix(sHash(i+vec3(0,1,1)), sHash(i+vec3(1,1,1)), f.x), f.y),
+            f.z
+          );
+        }
+      `)
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        float speckle = sNoise(vStonePos * 14.0) * 0.65 + sNoise(vStonePos * 38.0) * 0.35;
+        float macro = sNoise(vStonePos * 1.4);
+        diffuseColor.rgb *= mix(0.86, 1.08, speckle) * mix(0.92, 1.05, macro);
+      `);
+  };
+
+  // Darker stone trim for plinth risers / stair treads contrast
+  const darkStoneMat = stoneMat.clone();
+  darkStoneMat.color = new THREE.Color(0x6e6f6a);
+  darkStoneMat.roughness = 0.82;
+  darkStoneMat.onBeforeCompile = stoneMat.onBeforeCompile;
+
+  // 3D. Amber translucent window panel with interior silhouette & lattice glow
+  const amberWindowMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xffb35c),
+    emissive: new THREE.Color(0xff9b38),
+    emissiveIntensity: 1.35,
+    roughness: 0.32,
+    metalness: 0.0
+  });
+  amberWindowMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWinUv;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWinUv = uv;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vWinUv;')
+      .replace('#include <emissivemap_fragment>', `
+        #include <emissivemap_fragment>
+        // Warm vertical interior light gradient + faint interior silhouette + shoji lattice bars
+        float vg = 1.0 - abs(vWinUv.y - 0.42) * 0.85;
+        float hg = 1.0 - abs(vWinUv.x - 0.5) * 0.45;
+        // Faint interior silhouette (screen/table/post shadow behind paper)
+        float sil = smoothstep(0.12, 0.35, abs(vWinUv.x - 0.5)) * 0.22 + (1.0 - smoothstep(0.0, 0.42, vWinUv.y)) * 0.16;
+        // Fine shoji wooden muntin grid
+        float gx = abs(fract(vWinUv.x * 4.0) - 0.5);
+        float gy = abs(fract(vWinUv.y * 6.0) - 0.5);
+        float bar = 1.0 - (1.0 - smoothstep(0.03, 0.06, gx)) * 0.0;
+        float barX = smoothstep(0.025, 0.055, gx);
+        float barY = smoothstep(0.025, 0.055, gy);
+        float muntin = min(barX, barY);
+        float glow = clamp(vg * hg - sil * 0.35, 0.38, 1.15);
+        totalEmissiveRadiance *= glow * mix(0.28, 1.0, muntin);
+        diffuseColor.rgb *= mix(0.32, 1.0, muntin);
+      `);
+  };
+
+  // Base pavilion glazed door glass (semi-transparent so interior furniture reads clearly!)
+  const glazedDoorMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(0xffe1b8),
+    emissive: new THREE.Color(0xffa64a),
+    emissiveIntensity: 0.22,
+    roughness: 0.12,
+    metalness: 0.05,
+    transmission: 0.0,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false
+  });
+
+  // Lantern emissive glass: #ffb35c
+  const lanternGlassMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xffd089),
+    emissive: new THREE.Color(0xffb35c),
+    emissiveIntensity: 2.8,
+    roughness: 0.25,
+    metalness: 0.0
+  });
+
+  // Dark bronze / wrought iron hardware & finial accent
+  const bronzeMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x2a2520),
+    roughness: 0.38,
+    metalness: 0.82
+  });
+
+  const goldBronzeMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0xd29c4e),
+    roughness: 0.26,
+    metalness: 0.88,
+    emissive: new THREE.Color(0x3a2208),
+    emissiveIntensity: 0.25
+  });
+
+  // Bonsai foliage & ceramic pot
+  const bonsaiLeafMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x3b5937),
+    roughness: 0.78,
+    metalness: 0.02
+  });
+  const bonsaiTrunkMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x523c2b),
+    roughness: 0.85,
+    metalness: 0.02
+  });
+  const ceramicPotMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x2b323d),
+    roughness: 0.35,
+    metalness: 0.08
+  });
+
+  return {
+    timberMat,
+    darkTimberMat,
+    deckPlankMat,
+    roofTileMat,
+    stoneMat,
+    darkStoneMat,
+    amberWindowMat,
+    glazedDoorMat,
+    lanternGlassMat,
+    bronzeMat,
+    goldBronzeMat,
+    bonsaiLeafMat,
+    bonsaiTrunkMat,
+    ceramicPotMat
+  };
+}
+
+const MAT = createMaterials();
+
+// ============================================================================
+// 4. GEOMETRY HELPERS (Chamfered profiles, lathes, analytic halos)
+// ============================================================================
+function makeChamferedOctagonShape(halfSize, chamfer, cornerRadius = 0.25) {
+  // Returns a rounded-edge chamfered square shape in XY (extrude + rotated to XZ)
+  const h = halfSize;
+  const c = chamfer;
+  const pts = [
+    new THREE.Vector2(h - c, -h),
+    new THREE.Vector2(h, -(h - c)),
+    new THREE.Vector2(h, h - c),
+    new THREE.Vector2(h - c, h),
+    new THREE.Vector2(-(h - c), h),
+    new THREE.Vector2(-h, h - c),
+    new THREE.Vector2(-h, -(h - c)),
+    new THREE.Vector2(-(h - c), -h)
+  ];
+  const shape = new THREE.Shape();
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+    const d1 = new THREE.Vector2().subVectors(curr, prev).normalize();
+    const d2 = new THREE.Vector2().subVectors(next, curr).normalize();
+    const pA = curr.clone().addScaledVector(d1, -cornerRadius);
+    const pB = curr.clone().addScaledVector(d2, cornerRadius);
+    if (i === 0) shape.moveTo(pA.x, pA.y);
+    else shape.lineTo(pA.x, pA.y);
+    shape.quadraticCurveTo(curr.x, curr.y, pB.x, pB.y);
+  }
+  shape.closePath();
+  return shape;
+}
+
+function makeChamferedPostGeo(width, height, chamfer = 0.03) {
+  const hw = width * 0.5;
+  const c = Math.min(chamfer, hw * 0.45);
+  const s = new THREE.Shape();
+  s.moveTo(-hw + c, -hw);
+  s.lineTo(hw - c, -hw);
+  s.lineTo(hw, -hw + c);
+  s.lineTo(hw, hw - c);
+  s.lineTo(hw - c, hw);
+  s.lineTo(-hw + c, hw);
+  s.lineTo(-hw, hw - c);
+  s.lineTo(-hw, -hw + c);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: height,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.01,
+    bevelSegments: 2
+  });
+  geo.rotateX(-Math.PI / 2); // now extrudes along +Y from 0 to height
+  return geo;
+}
+
+function makeChamferedBeamGeo(length, width, depth, chamfer = 0.022) {
+  const hw = width * 0.5;
+  const hd = depth * 0.5;
+  const c = Math.min(chamfer, hw * 0.4, hd * 0.4);
+  const s = new THREE.Shape();
+  s.moveTo(-hw + c, -hd);
+  s.lineTo(hw - c, -hd);
+  s.lineTo(hw, -hd + c);
+  s.lineTo(hw, hd - c);
+  s.lineTo(hw - c, hd);
+  s.lineTo(-hw + c, hd);
+  s.lineTo(-hw, hd - c);
+  s.lineTo(-hw, -hd + c);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: length,
+    bevelEnabled: true,
+    bevelThickness: 0.01,
+    bevelSize: 0.008,
+    bevelSegments: 1
+  });
+  geo.translate(0, 0, -length * 0.5);
+  return geo;
+}
+
+// Analytic radial halo sprite (no external image texture)
+const haloShaderMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uColor: { value: new THREE.Color(0xffb35c) },
+    uOpacity: { value: 0.34 }
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uColor;
+    uniform float uOpacity;
+    varying vec2 vUv;
+    void main() {
+      float d = length(vUv - 0.5) * 2.0;
+      float falloff = exp(-d * d * 4.2) * (1.0 - smoothstep(0.65, 1.0, d));
+      gl_FragColor = vec4(uColor, falloff * uOpacity);
+    }
+  `,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending
+});
+
+const haloGroup = new THREE.Group();
+scene.add(haloGroup);
+const haloPlaneGeo = new THREE.PlaneGeometry(1, 1);
+const haloMeshes = [];
+
+function addLanternHalo(worldPos, size = 1.4, opacity = 0.32) {
+  const mat = haloShaderMat.clone();
+  mat.uniforms = {
+    uColor: { value: new THREE.Color(0xffb35c) },
+    uOpacity: { value: opacity }
+  };
+  const m = new THREE.Mesh(haloPlaneGeo, mat);
+  m.position.copy(worldPos);
+  m.scale.setScalar(size);
+  haloGroup.add(m);
+  haloMeshes.push(m);
+}
+
+// ============================================================================
+// 5. STUDIO FLOOR & PLINTH CONTACT SHADOW
+// ============================================================================
+function buildStudio() {
+  const studioGroup = new THREE.Group();
+
+  // Dark charcoal endless floor with soft vignette fading seamlessly into #0b0c10
+  const floorGeo = new THREE.CircleGeometry(210, 96);
+  floorGeo.rotateX(-Math.PI / 2);
+  const floorMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0x161920),
+    roughness: 0.30,
+    metalness: 0.12
+  });
+  floorMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vFloorPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFloorPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vFloorPos;')
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        float dist = length(vFloorPos.xz);
+        float vig = 1.0 - smoothstep(22.0, 95.0, dist);
+        diffuseColor.rgb = mix(vec3(0.043, 0.047, 0.063), diffuseColor.rgb * 1.08, vig);
+      `)
+      .replace('#include <roughnessmap_fragment>', `
+        #include <roughnessmap_fragment>
+        float distR = length(vFloorPos.xz);
+        float vigR = 1.0 - smoothstep(22.0, 95.0, distR);
+        roughnessFactor = mix(0.95, roughnessFactor, vigR);
+      `);
+  };
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.receiveShadow = true;
+  studioGroup.add(floor);
+
+  // Soft contact shadow directly under the plinth & stairs
+  const contactGeo = new THREE.PlaneGeometry(54, 58);
+  contactGeo.rotateX(-Math.PI / 2);
+  const contactMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {},
+    vertexShader: `
+      varying vec2 vWorldXZ;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldXZ = wp.xz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vWorldXZ;
+      void main() {
+        // Signed distance to chamfered plinth footprint (half = 18.4, chamfer = 4.9)
+        vec2 p = abs(vWorldXZ);
+        float dBox = max(p.x - 18.4, p.y - 18.4);
+        float dDiag = (p.x + p.y - (36.8 - 4.9)) * 0.7071;
+        float dPlinth = max(dBox, dDiag);
+
+        // Extend soft contact shadow under front & rear stair projections
+        float dFrontStair = max(abs(vWorldXZ.x) - 3.6, max(vWorldXZ.y - 23.8, 15.0 - vWorldXZ.y));
+        float dRearStair  = max(abs(vWorldXZ.x) - 2.0, max(-vWorldXZ.y - 22.8, 15.0 + vWorldXZ.y));
+        float d = min(dPlinth, min(dFrontStair, dRearStair));
+
+        float shadow = 1.0 - smoothstep(-0.4, 3.2, d);
+        gl_FragColor = vec4(0.01, 0.012, 0.018, shadow * 0.78);
+      }
+    `
+  });
+  const contactMesh = new THREE.Mesh(contactGeo, contactMat);
+  contactMesh.position.y = 0.012;
+  studioGroup.add(contactMesh);
+
+  scene.add(studioGroup);
+}
+
+// ============================================================================
+// 6. STEPPED PLINTH, STAIRCASES & INSTANCED TERRACE DECK
+// ============================================================================
+function buildPlinthAndDeck() {
+  const baseGroup = new THREE.Group();
+
+  // 3 stepped chamfered plinth tiers with rounded corners and top bevels
+  const tiers = [
+    { half: 18.3, chamfer: 4.9, y0: 0.00, y1: 1.02, mat: MAT.darkStoneMat },
+    { half: 17.2, chamfer: 4.7, y0: 1.02, y1: 2.04, mat: MAT.stoneMat },
+    { half: 16.1, chamfer: 4.55, y0: 2.04, y1: 3.00, mat: MAT.darkStoneMat }
+  ];
+
+  for (const t of tiers) {
+    const shape = makeChamferedOctagonShape(t.half, t.chamfer, 0.42);
+    const h = t.y1 - t.y0 - 0.06;
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: h,
+      bevelEnabled: true,
+      bevelThickness: 0.06,
+      bevelSize: 0.08,
+      bevelSegments: 3
+    });
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, t.mat);
+    mesh.position.y = t.y0;
+    mesh.castShadow = false; // avoids quantized shadow-map acne on deck planks right above Tier 3
+    mesh.receiveShadow = true;
+    baseGroup.add(mesh);
+
+    // Light stone coping lip on top edge of each tier (Tier 3 stops at y = 2.98 below dark subfloor)
+    const lipShape = makeChamferedOctagonShape(t.half + 0.14, t.chamfer + 0.06, 0.44);
+    const lipGeo = new THREE.ExtrudeGeometry(lipShape, {
+      depth: 0.06,
+      bevelEnabled: true,
+      bevelThickness: 0.02,
+      bevelSize: 0.03,
+      bevelSegments: 2
+    });
+    lipGeo.rotateX(-Math.PI / 2);
+    const lipMesh = new THREE.Mesh(lipGeo, MAT.stoneMat);
+    lipMesh.position.y = t.y1 - 0.10;
+    lipMesh.castShadow = false;
+    lipMesh.receiveShadow = true;
+    baseGroup.add(lipMesh);
+  }
+
+  // Dark recessed timber subfloor directly beneath plank gaps (prevents high-contrast moire)
+  const subfloorShape = makeChamferedOctagonShape(15.90, 4.46, 0.36);
+  const subfloorGeo = new THREE.ExtrudeGeometry(subfloorShape, { depth: 0.03, bevelEnabled: false });
+  subfloorGeo.rotateX(-Math.PI / 2);
+  const subfloorMat = new THREE.MeshStandardMaterial({ color: 0x26170c, roughness: 0.85, metalness: 0.0 });
+  const subfloor = new THREE.Mesh(subfloorGeo, subfloorMat);
+  subfloor.position.y = CFG.deckTopY - 0.055;
+  subfloor.receiveShadow = true;
+  baseGroup.add(subfloor);
+
+  // Instanced terrace plank decking (y = 3.00 to 3.06 m)
+  // Clipped cleanly inside chamfered octagon (half = 15.95, chamfer = 4.48)
+  const deckHalf = 15.95;
+  const deckChamfer = 4.48;
+  const maxDiag = 2 * deckHalf - deckChamfer; // |x| + |z| <= maxDiag
+  const plankWidth = 0.24;
+  const plankGap = 0.015;
+  const stepZ = plankWidth + plankGap;
+  const plankThickness = 0.06;
+
+  // Compute plank segments along Z (running along X)
+  const plankSpecs = [];
+  for (let z = -deckHalf + stepZ * 0.5; z <= deckHalf - stepZ * 0.5; z += stepZ) {
+    const az = Math.abs(z);
+    // Max X allowed by chamfer: min(deckHalf, maxDiag - |z|)
+    const xSpanHalf = Math.min(deckHalf, maxDiag - az) - 0.04;
+    if (xSpanHalf <= 0.4) continue;
+    // Split long planks into ~3.8 m staggered boards with tiny end seams for realistic board lines
+    const totalLen = xSpanHalf * 2;
+    const rowIdx = Math.round((z + deckHalf) / stepZ);
+    const stagger = (rowIdx % 3) * 1.15;
+    let curX = -xSpanHalf;
+    let firstSeg = true;
+    while (curX < xSpanHalf - 0.08) {
+      const targetLen = firstSeg ? (3.6 - stagger) : 3.6;
+      firstSeg = false;
+      const segLen = Math.min(targetLen, xSpanHalf - curX) - 0.012;
+      if (segLen > 0.25) {
+        plankSpecs.push({
+          cx: curX + segLen * 0.5,
+          cz: z,
+          len: segLen
+        });
+      }
+      curX += Math.min(targetLen, xSpanHalf - curX);
+    }
+  }
+
+  const unitPlankGeo = new THREE.BoxGeometry(1, plankThickness, plankWidth);
+  const plankInst = new THREE.InstancedMesh(unitPlankGeo, MAT.deckPlankMat, plankSpecs.length);
+  plankInst.castShadow = false;
+  plankInst.receiveShadow = true;
+
+  const dummy = new THREE.Object3D();
+  const baseWood = new THREE.Color(0xc98a4b);
+  const cTmp = new THREE.Color();
+  for (let i = 0; i < plankSpecs.length; i++) {
+    const sp = plankSpecs[i];
+    dummy.position.set(sp.cx, CFG.deckTopY - plankThickness * 0.5, sp.cz);
+    dummy.scale.set(sp.len, 1, 1);
+    dummy.updateMatrix();
+    plankInst.setMatrixAt(i, dummy.matrix);
+
+    // Subtle per-plank tone variation around #c98a4b
+    const h = Math.sin(i * 12.9898 + sp.cz * 78.233) * 43758.5453;
+    const rnd = h - Math.floor(h);
+    cTmp.copy(baseWood).offsetHSL((rnd - 0.5) * 0.015, (rnd - 0.5) * 0.06, (rnd - 0.5) * 0.08);
+    plankInst.setColorAt(i, cTmp);
+  }
+  plankInst.instanceMatrix.needsUpdate = true;
+  if (plankInst.instanceColor) plankInst.instanceColor.needsUpdate = true;
+  baseGroup.add(plankInst);
+
+  scene.add(baseGroup);
+  return baseGroup;
+}
+
+// ============================================================================
+// 7. PARAMETRIC STAIRCASES & TERRACE BALUSTER RAILINGS
+// ============================================================================
+function buildStaircase({
+  width,
+  steps = 18,
+  rise = 0.17,
+  run = 0.30,
+  landingSteps = 9,
+  landingDepth = 1.65,
+  cheekWidth = 0.38,
+  isService = false
+}) {
+  const group = new THREE.Group();
+  // Local coords: top of stair at z = 0, y = steps * rise (3.06 m), descending toward +Z to y = 0.
+  const totalRise = steps * rise;
+  const lowerSteps = steps - landingSteps;
+
+  // Helper to get (yTop, zStart, zEnd) for step i (0 = bottom at y=0->rise, steps-1 = top)
+  // Let's build from top (z = 0) outward to +Z so it attaches cleanly at the deck edge!
+  const upperRun = landingSteps * run;
+  const lowerRun = lowerSteps * run;
+  const totalRun = upperRun + landingDepth + lowerRun;
+
+  // Stringer / solid stepped carriage mesh (parametric stepped sweep extruded along X)
+  const stringerShape = new THREE.Shape();
+  stringerShape.moveTo(0, 0);
+  stringerShape.lineTo(totalRun, 0);
+  // Walk up from bottom step (+totalRun, 0) back to top (0, totalRise)
+  let curZ = totalRun;
+  let curY = 0;
+  for (let i = 0; i < lowerSteps; i++) {
+    stringerShape.lineTo(curZ, curY + rise);
+    curZ -= run;
+    curY += rise;
+    stringerShape.lineTo(curZ, curY);
+  }
+  // Mid-landing
+  stringerShape.lineTo(curZ - landingDepth, curY);
+  curZ -= landingDepth;
+  // Upper flight
+  for (let i = 0; i < landingSteps; i++) {
+    stringerShape.lineTo(curZ, curY + rise);
+    curZ -= run;
+    curY += rise;
+    stringerShape.lineTo(curZ, curY);
+  }
+  stringerShape.lineTo(0, 0);
+  stringerShape.closePath();
+
+  const carriageGeo = new THREE.ExtrudeGeometry(stringerShape, {
+    depth: width,
+    bevelEnabled: false
+  });
+  // ExtrudeGeometry extrudes in +Z, shape is in XY (X = +Z distance, Y = height).
+  // Rotate so shape X -> +Z, shape Y -> +Y, depth -> X centered!
+  carriageGeo.translate(0, 0, -width * 0.5);
+  carriageGeo.rotateY(-Math.PI / 2);
+  // After rotateY(-PI/2): original X -> +Z, original Z -> -X (still centered)
+  const carriage = new THREE.Mesh(carriageGeo, isService ? MAT.darkTimberMat : MAT.darkStoneMat);
+  carriage.castShadow = true;
+  carriage.receiveShadow = true;
+  group.add(carriage);
+
+  // Individual stone/timber tread nosing slabs for crisp shadow lines on every step
+  const treadGeo = new THREE.BoxGeometry(width + 0.04, 0.045, run + 0.035);
+  const treadInst = new THREE.InstancedMesh(treadGeo, isService ? MAT.timberMat : MAT.stoneMat, steps);
+  treadInst.castShadow = true;
+  treadInst.receiveShadow = true;
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < steps; i++) {
+    // i=0 is top step, i=steps-1 is bottom step
+    const stepTopY = totalRise - i * rise;
+    let stepCenterZ;
+    if (i < landingSteps) {
+      stepCenterZ = (i + 0.5) * run;
+    } else {
+      stepCenterZ = upperRun + landingDepth + (i - landingSteps + 0.5) * run;
+    }
+    dummy.position.set(0, stepTopY - 0.018, stepCenterZ);
+    dummy.updateMatrix();
+    treadInst.setMatrixAt(i, dummy.matrix);
+  }
+  treadInst.instanceMatrix.needsUpdate = true;
+  group.add(treadInst);
+
+  // Landing slab
+  const landingSlab = new THREE.Mesh(
+    new THREE.BoxGeometry(width + 0.04, 0.06, landingDepth + 0.04),
+    isService ? MAT.timberMat : MAT.stoneMat
+  );
+  landingSlab.position.set(0, totalRise - landingSteps * rise - 0.02, upperRun + landingDepth * 0.5);
+  landingSlab.castShadow = true;
+  landingSlab.receiveShadow = true;
+  group.add(landingSlab);
+
+  // Sloped stepped cheek walls + timber handrails & balusters on both sides
+  const sideOffsets = [-(width * 0.5 + cheekWidth * 0.5), +(width * 0.5 + cheekWidth * 0.5)];
+  const balGeo = makeChamferedPostGeo(0.085, 0.78, 0.018);
+  const newelGeo = makeChamferedPostGeo(0.22, 1.05, 0.04);
+
+  for (const sx of sideOffsets) {
+    // Cheek stringer beam
+    const cheekShape = new THREE.Shape();
+    cheekShape.moveTo(0, 0);
+    cheekShape.lineTo(totalRun + 0.25, 0);
+    cheekShape.lineTo(totalRun + 0.25, 0.42);
+    cheekShape.lineTo(upperRun + landingDepth, lowerSteps * rise + 0.42);
+    cheekShape.lineTo(upperRun, lowerSteps * rise + 0.42);
+    cheekShape.lineTo(0, totalRise + 0.42);
+    cheekShape.closePath();
+    const cheekGeo = new THREE.ExtrudeGeometry(cheekShape, {
+      depth: cheekWidth,
+      bevelEnabled: true,
+      bevelThickness: 0.02,
+      bevelSize: 0.02,
+      bevelSegments: 2
+    });
+    cheekGeo.translate(0, 0, -cheekWidth * 0.5);
+    cheekGeo.rotateY(-Math.PI / 2);
+    const cheek = new THREE.Mesh(cheekGeo, isService ? MAT.darkTimberMat : MAT.stoneMat);
+    cheek.position.x = sx;
+    cheek.castShadow = true;
+    cheek.receiveShadow = true;
+    group.add(cheek);
+
+    // Newel posts at top, landing, and foot
+    const newelPositions = [
+      [sx, totalRise, 0.12],
+      [sx, lowerSteps * rise, upperRun],
+      [sx, lowerSteps * rise, upperRun + landingDepth],
+      [sx, 0, totalRun + 0.12]
+    ];
+    for (const [nx, ny, nz] of newelPositions) {
+      const np = new THREE.Mesh(newelGeo, MAT.timberMat);
+      np.position.set(nx, ny + 0.28, nz);
+      np.castShadow = true;
+      group.add(np);
+      // Cap finial orb/pyramid on newel
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 10), MAT.goldBronzeMat);
+      cap.position.set(nx, ny + 1.38, nz);
+      group.add(cap);
+    }
+
+    // Sloped handrail segments (upper flight, landing, lower flight)
+    const railPts = [
+      new THREE.Vector3(sx, totalRise + 1.12, 0.12),
+      new THREE.Vector3(sx, lowerSteps * rise + 1.12, upperRun),
+      new THREE.Vector3(sx, lowerSteps * rise + 1.12, upperRun + landingDepth),
+      new THREE.Vector3(sx, 1.12, totalRun + 0.12)
+    ];
+    for (let s = 0; s < 3; s++) {
+      const a = railPts[s];
+      const b = railPts[s + 1];
+      const len = a.distanceTo(b);
+      const rail = new THREE.Mesh(makeChamferedBeamGeo(len, 0.13, 0.09, 0.02), MAT.timberMat);
+      rail.position.copy(a).lerp(b, 0.5);
+      rail.lookAt(b);
+      rail.castShadow = true;
+      group.add(rail);
+
+      // Balusters along each segment
+      const cnt = Math.max(3, Math.floor(len / 0.34));
+      for (let k = 1; k < cnt; k++) {
+        const t = k / cnt;
+        const p = a.clone().lerp(b, t);
+        const bal = new THREE.Mesh(balGeo, MAT.timberMat);
+        bal.position.set(p.x, p.y - 0.78, p.z);
+        bal.castShadow = true;
+        group.add(bal);
+      }
+    }
+  }
+
+  return { group, totalRun };
+}
+
+function buildBalusterRun(pA, pB, yBase, height = 0.96, spacing = 0.34) {
+  const grp = new THREE.Group();
+  const dir = new THREE.Vector3().subVectors(pB, pA);
+  const len = dir.length();
+  if (len < 0.2) return grp;
+  const mid = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
+
+  // Top rail and bottom shoe rail
+  const topRail = new THREE.Mesh(makeChamferedBeamGeo(len, 0.13, 0.085, 0.02), MAT.timberMat);
+  topRail.position.set(mid.x, yBase + height, mid.z);
+  topRail.lookAt(pB.x, yBase + height, pB.z);
+  topRail.castShadow = true;
+  grp.add(topRail);
+
+  const botRail = new THREE.Mesh(makeChamferedBeamGeo(len, 0.11, 0.07, 0.015), MAT.darkTimberMat);
+  botRail.position.set(mid.x, yBase + 0.10, mid.z);
+  botRail.lookAt(pB.x, yBase + 0.10, pB.z);
+  grp.add(botRail);
+
+  // Instanced balusters
+  const count = Math.max(2, Math.floor(len / spacing));
+  const balGeo = makeChamferedPostGeo(0.075, height - 0.12, 0.016);
+  const balInst = new THREE.InstancedMesh(balGeo, MAT.timberMat, count - 1);
+  balInst.castShadow = true;
+  const dummy = new THREE.Object3D();
+  for (let i = 1; i < count; i++) {
+    const t = i / count;
+    const px = THREE.MathUtils.lerp(pA.x, pB.x, t);
+    const pz = THREE.MathUtils.lerp(pA.z, pB.z, t);
+    dummy.position.set(px, yBase + 0.11, pz);
+    dummy.updateMatrix();
+    balInst.setMatrixAt(i - 1, dummy.matrix);
+  }
+  balInst.instanceMatrix.needsUpdate = true;
+  grp.add(balInst);
+
+  // Corner/intermediate posts
+  const postGeo = makeChamferedPostGeo(0.18, height + 0.10, 0.032);
+  for (const endP of [pA, pB]) {
+    const post = new THREE.Mesh(postGeo, MAT.timberMat);
+    post.position.set(endP.x, yBase, endP.z);
+    post.castShadow = true;
+    grp.add(post);
+  }
+  return grp;
+}
+
+function buildAllStairsAndTerraceRailings() {
+  const grp = new THREE.Group();
+  const H = 15.82;
+  const C = 4.46;
+
+  // 1. Grand Central Staircase (+Z)
+  const mainStair = buildStaircase({
+    width: CFG.mainStairWidth,
+    steps: 18,
+    rise: 0.17,
+    run: 0.30,
+    landingSteps: 9,
+    landingDepth: 1.65,
+    cheekWidth: 0.44
+  });
+  mainStair.group.position.set(0, 0, H);
+  grp.add(mainStair.group);
+
+  // 2. Two Side Staircases at the front chamfered corners (+X/+Z and -X/+Z)
+  // Chamfer edge runs from (H - C, H) to (H, H - C)
+  const fRightMid = new THREE.Vector3((H - C + H) * 0.5, 0, (H + H - C) * 0.5);
+  const sideRight = buildStaircase({
+    width: CFG.sideStairWidth,
+    steps: 18,
+    rise: 0.17,
+    run: 0.30,
+    landingSteps: 9,
+    landingDepth: 1.15,
+    cheekWidth: 0.32
+  });
+  sideRight.group.position.copy(fRightMid);
+  sideRight.group.rotation.y = Math.PI / 4; // faces (+X, +Z) normal
+  grp.add(sideRight.group);
+
+  const fLeftMid = new THREE.Vector3(-(H - C + H) * 0.5, 0, (H + H - C) * 0.5);
+  const sideLeft = buildStaircase({
+    width: CFG.sideStairWidth,
+    steps: 18,
+    rise: 0.17,
+    run: 0.30,
+    landingSteps: 9,
+    landingDepth: 1.15,
+    cheekWidth: 0.32
+  });
+  sideLeft.group.position.copy(fLeftMid);
+  sideLeft.group.rotation.y = -Math.PI / 4; // faces (-X, +Z) normal
+  grp.add(sideLeft.group);
+
+  // 3. Rear Secondary Service Stair (-Z)
+  const rearStair = buildStaircase({
+    width: CFG.rearStairWidth,
+    steps: 18,
+    rise: 0.17,
+    run: 0.30,
+    landingSteps: 9,
+    landingDepth: 1.15,
+    cheekWidth: 0.28,
+    isService: true
+  });
+  rearStair.group.position.set(0, 0, -H);
+  rearStair.group.rotation.y = Math.PI; // faces -Z
+  grp.add(rearStair.group);
+
+  // 4. Terrace Perimeter Baluster Railings (with clean openings at all 4 staircases)
+  const yD = CFG.deckTopY;
+  const openMain = CFG.mainStairWidth * 0.5 + 0.12;
+  const openRear = CFG.rearStairWidth * 0.5 + 0.10;
+  const chamferDiagLen = C * Math.SQRT2;
+  const sideOpenFrac = (CFG.sideStairWidth * 0.5 + 0.10) / chamferDiagLen;
+
+  // Front edge (+Z) split around main stair
+  grp.add(buildBalusterRun(new THREE.Vector3(-H + C, 0, H), new THREE.Vector3(-openMain, 0, H), yD));
+  grp.add(buildBalusterRun(new THREE.Vector3(openMain, 0, H), new THREE.Vector3(H - C, 0, H), yD));
+
+  // Front-right chamfer (+X, +Z) split around side stair
+  const frA = new THREE.Vector3(H - C, 0, H);
+  const frB = new THREE.Vector3(H, 0, H - C);
+  grp.add(buildBalusterRun(frA, frA.clone().lerp(frB, 0.5 - sideOpenFrac), yD));
+  grp.add(buildBalusterRun(frA.clone().lerp(frB, 0.5 + sideOpenFrac), frB, yD));
+
+  // Front-left chamfer (-X, +Z) split around side stair
+  const flA = new THREE.Vector3(-H, 0, H - C);
+  const flB = new THREE.Vector3(-H + C, 0, H);
+  grp.add(buildBalusterRun(flA, flA.clone().lerp(flB, 0.5 - sideOpenFrac), yD));
+  grp.add(buildBalusterRun(flA.clone().lerp(flB, 0.5 + sideOpenFrac), flB, yD));
+
+  // Right (+X) and Left (-X) full edges
+  grp.add(buildBalusterRun(new THREE.Vector3(H, 0, H - C), new THREE.Vector3(H, 0, -H + C), yD));
+  grp.add(buildBalusterRun(new THREE.Vector3(-H, 0, -H + C), new THREE.Vector3(-H, 0, H - C), yD));
+
+  // Rear-right and Rear-left chamfers (continuous)
+  grp.add(buildBalusterRun(new THREE.Vector3(H, 0, -H + C), new THREE.Vector3(H - C, 0, -H), yD));
+  grp.add(buildBalusterRun(new THREE.Vector3(-H + C, 0, -H), new THREE.Vector3(-H, 0, -H + C), yD));
+
+  // Rear edge (-Z) split around service stair
+  grp.add(buildBalusterRun(new THREE.Vector3(H - C, 0, -H), new THREE.Vector3(openRear, 0, -H), yD));
+  grp.add(buildBalusterRun(new THREE.Vector3(-openRear, 0, -H), new THREE.Vector3(-H + C, 0, -H), yD));
+
+  scene.add(grp);
+}
+
+// ============================================================================
+// 8. BASE PAVILION (GLAZED DOUBLE DOORS, INTERIOR FURNITURE, REAR BALCONY)
+// ============================================================================
+function buildBasePavilion() {
+  const pav = new THREE.Group();
+  const y0 = CFG.deckTopY;
+  const height = 4.25;
+  const wallHalf = 7.4;
+  const colonnadeHalf = 8.45;
+
+  // Raised stone/timber plinth curb beneath the pavilion
+  const baseCurb = new THREE.Mesh(
+    new THREE.BoxGeometry(colonnadeHalf * 2 + 0.3, 0.16, colonnadeHalf * 2 + 0.3),
+    MAT.darkStoneMat
+  );
+  baseCurb.position.y = y0 + 0.08;
+  baseCurb.receiveShadow = true;
+  pav.add(baseCurb);
+
+  // Rear balcony / service porch projecting on -Z (from z = -7.4 to z = -10.2)
+  const rearPorchDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(10.6, 0.22, 3.0),
+    MAT.timberMat
+  );
+  rearPorchDeck.position.set(0, y0 + 0.11, -8.8);
+  rearPorchDeck.castShadow = true;
+  rearPorchDeck.receiveShadow = true;
+  pav.add(rearPorchDeck);
+
+  // Rear porch timber posts, cantilevered brackets & railing (with opening at rear center for service access)
+  const rPostsX = [-5.0, -1.65, 1.65, 5.0];
+  const rPostGeo = makeChamferedPostGeo(0.24, height - 0.1, 0.04);
+  for (const px of rPostsX) {
+    const p = new THREE.Mesh(rPostGeo, MAT.timberMat);
+    p.position.set(px, y0 + 0.16, -10.1);
+    p.castShadow = true;
+    pav.add(p);
+  }
+  pav.add(buildBalusterRun(new THREE.Vector3(-5.0, 0, -10.1), new THREE.Vector3(-1.65, 0, -10.1), y0 + 0.22, 0.92));
+  pav.add(buildBalusterRun(new THREE.Vector3(1.65, 0, -10.1), new THREE.Vector3(5.0, 0, -10.1), y0 + 0.22, 0.92));
+  pav.add(buildBalusterRun(new THREE.Vector3(-5.0, 0, -10.1), new THREE.Vector3(-5.0, 0, -7.4), y0 + 0.22, 0.92));
+  pav.add(buildBalusterRun(new THREE.Vector3(5.0, 0, -10.1), new THREE.Vector3(5.0, 0, -7.4), y0 + 0.22, 0.92));
+
+  // Rear porch tiled pent-roof canopy (hisashi) with warm wood fascia & rafter tails
+  const rearCanopy = new THREE.Mesh(
+    new THREE.BoxGeometry(11.0, 0.12, 3.2),
+    MAT.roofTileMat
+  );
+  rearCanopy.position.set(0, y0 + height - 0.16, -8.85);
+  rearCanopy.rotation.x = 0.13;
+  rearCanopy.castShadow = true;
+  pav.add(rearCanopy);
+  const rearFascia = new THREE.Mesh(new THREE.BoxGeometry(11.04, 0.13, 0.10), MAT.timberMat);
+  rearFascia.position.set(0, y0 + height - 0.37, -10.42);
+  pav.add(rearFascia);
+  for (let rx = -5.1; rx <= 5.11; rx += 0.68) {
+    const rTail = new THREE.Mesh(makeChamferedBeamGeo(3.15, 0.08, 0.10, 0.012), MAT.timberMat);
+    rTail.position.set(rx, y0 + height - 0.26, -8.85);
+    rTail.rotation.x = 0.13;
+    pav.add(rTail);
+  }
+  // Flanking wall lanterns at rear service entrance
+  for (const sx of [-1.85, 1.85]) {
+    const rLan = buildLantern(0.18, 0.40);
+    rLan.position.set(sx, y0 + 2.85, -7.85);
+    pav.add(rLan);
+    addLanternHalo(new THREE.Vector3(sx, y0 + 2.85, -7.85), 1.15, 0.26);
+  }
+
+  // Outer perimeter timber columns around the pavilion veranda
+  const colGeo = makeChamferedPostGeo(0.32, height, 0.055);
+  const colPositions = [-colonnadeHalf, -4.4, -2.0, 2.0, 4.4, colonnadeHalf];
+  for (const x of colPositions) {
+    for (const z of [-colonnadeHalf, colonnadeHalf]) {
+      const col = new THREE.Mesh(colGeo, MAT.timberMat);
+      col.position.set(x, y0 + 0.16, z);
+      col.castShadow = true;
+      pav.add(col);
+    }
+  }
+  for (const z of [-4.4, -2.0, 2.0, 4.4]) {
+    for (const x of [-colonnadeHalf, colonnadeHalf]) {
+      const col = new THREE.Mesh(colGeo, MAT.timberMat);
+      col.position.set(x, y0 + 0.16, z);
+      col.castShadow = true;
+      pav.add(col);
+    }
+  }
+
+  // Top perimeter tie beams under Roof 1
+  const beamSpan = colonnadeHalf * 2 + 0.35;
+  for (const s of [-1, 1]) {
+    const bZ = new THREE.Mesh(makeChamferedBeamGeo(beamSpan, 0.34, 0.38, 0.04), MAT.darkTimberMat);
+    bZ.position.set(0, y0 + height, s * colonnadeHalf);
+    bZ.rotation.y = Math.PI / 2;
+    pav.add(bZ);
+
+    const bX = new THREE.Mesh(makeChamferedBeamGeo(beamSpan, 0.34, 0.38, 0.04), MAT.darkTimberMat);
+    bX.position.set(s * colonnadeHalf, y0 + height, 0);
+    pav.add(bX);
+  }
+
+  // Pavilion enclosure walls (with large front glazed double-door bay & rear service door bay)
+  // Helper to add a wall bay with timber wainscot + glowing amber/glazed panels
+  function addWallBay(cx, cz, width, rotY, isDoor = false, isFrontDoubleDoor = false) {
+    const wGrp = new THREE.Group();
+    wGrp.position.set(cx, y0 + 0.16, cz);
+    wGrp.rotation.y = rotY;
+
+    if (isFrontDoubleDoor) {
+      // Wide grand glazed double doors (slightly opened inward 18 deg so interior is clearly visible!)
+      const frameTop = new THREE.Mesh(makeChamferedBeamGeo(width, 0.22, 0.24, 0.02), MAT.darkTimberMat);
+      frameTop.position.set(0, 3.45, 0);
+      frameTop.rotation.y = Math.PI / 2;
+      wGrp.add(frameTop);
+
+      const transom = new THREE.Mesh(new THREE.BoxGeometry(width - 0.16, 0.56, 0.08), MAT.amberWindowMat);
+      transom.position.set(0, 3.78, 0);
+      wGrp.add(transom);
+
+      const leafW = (width - 0.18) * 0.5;
+      const leafH = 3.34;
+      for (const side of [-1, 1]) {
+        const pivot = new THREE.Group();
+        pivot.position.set(side * (width * 0.5 - 0.08), 0, 0);
+        pivot.rotation.y = side * -0.34; // ajar inward so viewer sees straight inside!
+
+        const leafOffset = -side * (leafW * 0.5);
+        // Stile & rail door frame
+        const stileGeo = new THREE.BoxGeometry(0.11, leafH, 0.09);
+        const sOuter = new THREE.Mesh(stileGeo, MAT.darkTimberMat);
+        sOuter.position.set(leafOffset + side * (leafW * 0.5 - 0.055), leafH * 0.5, 0);
+        pivot.add(sOuter);
+        const sInner = new THREE.Mesh(stileGeo, MAT.darkTimberMat);
+        sInner.position.set(leafOffset - side * (leafW * 0.5 - 0.055), leafH * 0.5, 0);
+        pivot.add(sInner);
+
+        const kick = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.55, 0.09), MAT.darkTimberMat);
+        kick.position.set(leafOffset, 0.275, 0);
+        pivot.add(kick);
+
+        const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.14, 0.09), MAT.darkTimberMat);
+        topRail.position.set(leafOffset, leafH - 0.07, 0);
+        pivot.add(topRail);
+
+        // Glazed pane + fine muntin bars
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(leafW - 0.22, leafH - 0.72, 0.03), MAT.glazedDoorMat);
+        glass.position.set(leafOffset, 0.55 + (leafH - 0.72) * 0.5, 0);
+        pivot.add(glass);
+
+        for (let r = 1; r <= 3; r++) {
+          const mbar = new THREE.Mesh(new THREE.BoxGeometry(leafW - 0.22, 0.035, 0.05), MAT.darkTimberMat);
+          mbar.position.set(leafOffset, 0.55 + (leafH - 0.72) * (r / 4), 0);
+          pivot.add(mbar);
+        }
+        const vbar = new THREE.Mesh(new THREE.BoxGeometry(0.035, leafH - 0.72, 0.05), MAT.darkTimberMat);
+        vbar.position.set(leafOffset, 0.55 + (leafH - 0.72) * 0.5, 0);
+        pivot.add(vbar);
+
+        // Brass door pull
+        const pull = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.34, 10), MAT.goldBronzeMat);
+        pull.position.set(leafOffset - side * (leafW * 0.38), 1.25, 0.08);
+        pivot.add(pull);
+
+        wGrp.add(pivot);
+      }
+    } else if (isDoor) {
+      // Rear double service door (half-glazed)
+      const kick = new THREE.Mesh(new THREE.BoxGeometry(width, 1.1, 0.14), MAT.darkTimberMat);
+      kick.position.set(0, 0.55, 0);
+      wGrp.add(kick);
+      const pane = new THREE.Mesh(new THREE.BoxGeometry(width - 0.24, 1.95, 0.06), MAT.amberWindowMat);
+      pane.position.set(0, 2.1, 0);
+      wGrp.add(pane);
+      const centerStile = new THREE.Mesh(new THREE.BoxGeometry(0.12, 3.1, 0.16), MAT.darkTimberMat);
+      centerStile.position.set(0, 1.55, 0);
+      wGrp.add(centerStile);
+      const hdr = new THREE.Mesh(new THREE.BoxGeometry(width, 0.95, 0.16), MAT.timberMat);
+      hdr.position.set(0, 3.55, 0);
+      wGrp.add(hdr);
+    } else {
+      // Timber wainscot + glowing amber translucent panel + upper transom
+      const wainscot = new THREE.Mesh(new THREE.BoxGeometry(width, 0.95, 0.16), MAT.darkTimberMat);
+      wainscot.position.set(0, 0.475, 0);
+      wainscot.castShadow = true;
+      wGrp.add(wainscot);
+
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(width - 0.16, 2.50, 0.08), MAT.amberWindowMat);
+      panel.position.set(0, 0.95 + 1.25, 0);
+      wGrp.add(panel);
+
+      const topHeader = new THREE.Mesh(new THREE.BoxGeometry(width, 0.65, 0.16), MAT.timberMat);
+      topHeader.position.set(0, 3.78, 0);
+      wGrp.add(topHeader);
+    }
+    pav.add(wGrp);
+  }
+
+  // Front wall (+Z): grand 3.8 m glazed double door center + glowing side bays
+  addWallBay(0, wallHalf, 3.8, 0, false, true);
+  addWallBay(-4.65, wallHalf, 5.4, 0);
+  addWallBay(4.65, wallHalf, 5.4, 0);
+
+  // Rear wall (-Z): rear service double door + glowing side bays
+  addWallBay(0, -wallHalf, 3.0, Math.PI, true, false);
+  addWallBay(-4.45, -wallHalf, 5.8, Math.PI);
+  addWallBay(4.45, -wallHalf, 5.8, Math.PI);
+
+  // Left (-X) & Right (+X) walls
+  for (const s of [-1, 1]) {
+    addWallBay(s * wallHalf, 0, 14.8, s * Math.PI * 0.5);
+  }
+
+  // Warm Interior Floor & Interior Furniture visible through front glazed doors!
+  const intFloor = new THREE.Mesh(
+    new THREE.BoxGeometry(wallHalf * 2 - 0.2, 0.06, wallHalf * 2 - 0.2),
+    MAT.timberMat
+  );
+  intFloor.position.set(0, y0 + 0.19, 0);
+  intFloor.receiveShadow = true;
+  pav.add(intFloor);
+
+  // Interior round banquet table + 4 chairs + glowing interior chandelier + shoji screen
+  const intTable = buildLathedTable(0.88, 0.78);
+  intTable.position.set(0, y0 + 0.22, 2.2);
+  pav.add(intTable);
+
+  for (let c = 0; c < 4; c++) {
+    const ang = (c / 4) * Math.PI * 2 + 0.4;
+    const ch = buildChair();
+    ch.position.set(Math.cos(ang) * 1.25, y0 + 0.22, 2.2 + Math.sin(ang) * 1.25);
+    ch.rotation.y = -ang - Math.PI * 0.5;
+    pav.add(ch);
+  }
+
+  // Second interior table deeper inside + backlit folding screen
+  const intTable2 = buildLathedTable(0.75, 0.76);
+  intTable2.position.set(-2.4, y0 + 0.22, -1.8);
+  pav.add(intTable2);
+
+  const intScreen = new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.4, 0.12), MAT.amberWindowMat);
+  intScreen.position.set(0, y0 + 1.42, -1.5);
+  pav.add(intScreen);
+
+  // Hanging grand interior lantern visible through glazed doors
+  const intLantern = buildLantern(0.45, 0.75);
+  intLantern.position.set(0, y0 + 3.45, 2.2);
+  pav.add(intLantern);
+
+  scene.add(pav);
+}
+
+// ============================================================================
+// 9. FURNITURE & LANTERN BUILDERS (Lathed tables, extruded chairs, lanterns)
+// ============================================================================
+function buildLathedTable(radius = 0.72, height = 0.76) {
+  const grp = new THREE.Group();
+  // Lathed pedestal column & splayed foot
+  const pts = [
+    new THREE.Vector2(0.001, 0.0),
+    new THREE.Vector2(radius * 0.52, 0.0),
+    new THREE.Vector2(radius * 0.50, 0.05),
+    new THREE.Vector2(radius * 0.22, 0.14),
+    new THREE.Vector2(0.11, 0.28),
+    new THREE.Vector2(0.085, height * 0.55),
+    new THREE.Vector2(0.13, height * 0.88),
+    new THREE.Vector2(radius * 0.38, height - 0.05),
+    new THREE.Vector2(radius, height - 0.045),
+    new THREE.Vector2(radius, height),
+    new THREE.Vector2(0.001, height)
+  ];
+  const latheGeo = new THREE.LatheGeometry(pts, 28);
+  const mesh = new THREE.Mesh(latheGeo, MAT.timberMat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  grp.add(mesh);
+  return grp;
+}
+
+function buildChair() {
+  const grp = new THREE.Group();
+  // Extruded side profile (legs + curved backrest) for crisp close-up silhouette
+  const seatY = 0.45;
+  const seatW = 0.44;
+  const seatD = 0.42;
+
+  const seat = new THREE.Mesh(makeChamferedBeamGeo(seatD, seatW, 0.04, 0.012), MAT.timberMat);
+  seat.position.set(0, seatY, 0);
+  seat.castShadow = true;
+  grp.add(seat);
+
+  // Four tapered legs
+  const legGeo = makeChamferedPostGeo(0.042, seatY, 0.008);
+  for (const lx of [-0.18, 0.18]) {
+    for (const lz of [-0.17, 0.17]) {
+      const leg = new THREE.Mesh(legGeo, MAT.darkTimberMat);
+      leg.position.set(lx, 0, lz);
+      leg.castShadow = true;
+      grp.add(leg);
+    }
+  }
+
+  // Backrest posts + curved top rail + vertical splat
+  const backH = 0.44;
+  const bPostGeo = makeChamferedPostGeo(0.042, backH, 0.008);
+  for (const lx of [-0.18, 0.18]) {
+    const bp = new THREE.Mesh(bPostGeo, MAT.darkTimberMat);
+    bp.position.set(lx, seatY, -0.17);
+    bp.rotation.x = -0.10;
+    bp.castShadow = true;
+    grp.add(bp);
+  }
+  const crest = new THREE.Mesh(makeChamferedBeamGeo(0.42, 0.055, 0.075, 0.01), MAT.timberMat);
+  crest.position.set(0, seatY + backH - 0.02, -0.215);
+  crest.rotation.y = Math.PI / 2;
+  crest.rotation.z = -0.10;
+  crest.castShadow = true;
+  grp.add(crest);
+
+  const splat = new THREE.Mesh(new THREE.BoxGeometry(0.14, backH - 0.10, 0.025), MAT.timberMat);
+  splat.position.set(0, seatY + (backH - 0.04) * 0.5, -0.19);
+  splat.rotation.x = -0.10;
+  grp.add(splat);
+
+  return grp;
+}
+
+function buildLantern(radius = 0.24, height = 0.52) {
+  const grp = new THREE.Group();
+  // Lathed bronze caps + emissive #ffb35c glass body + timber ribs
+  const capPts = [
+    new THREE.Vector2(0.001, 0),
+    new THREE.Vector2(radius * 0.55, 0),
+    new THREE.Vector2(radius * 0.85, 0.06),
+    new THREE.Vector2(radius * 0.45, 0.12),
+    new THREE.Vector2(0.03, 0.18),
+    new THREE.Vector2(0.001, 0.22)
+  ];
+  const topCap = new THREE.Mesh(new THREE.LatheGeometry(capPts, 16), MAT.bronzeMat);
+  topCap.position.y = height * 0.5 - 0.02;
+  grp.add(topCap);
+
+  const botCap = new THREE.Mesh(new THREE.LatheGeometry(capPts, 16), MAT.bronzeMat);
+  botCap.rotation.x = Math.PI;
+  botCap.position.y = -height * 0.5 + 0.02;
+  grp.add(botCap);
+
+  const bodyPts = [
+    new THREE.Vector2(radius * 0.55, -height * 0.46),
+    new THREE.Vector2(radius * 0.95, -height * 0.25),
+    new THREE.Vector2(radius, 0),
+    new THREE.Vector2(radius * 0.95, height * 0.25),
+    new THREE.Vector2(radius * 0.55, height * 0.46)
+  ];
+  const glass = new THREE.Mesh(new THREE.LatheGeometry(bodyPts, 18), MAT.lanternGlassMat);
+  grp.add(glass);
+
+  // Hanging cord
+  const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.35, 8), MAT.bronzeMat);
+  cord.position.y = height * 0.5 + 0.25;
+  grp.add(cord);
+
+  return grp;
+}
+
+// ============================================================================
+// 10. LOFTED PARAMETRIC ROOFS, RAFTER TAILS, BRACKET CLUSTERS & STOREYS
+// ============================================================================
+function evaluateRoofSurface(u, v, cfg) {
+  // Smooth rounded-square metric & closed-form analytic derivatives
+  const half = cfg.span * 0.5;
+  const eps = 0.0016;
+  const delta = 0.0035;
+
+  const s = Math.sqrt(u * u + eps);
+  const t = Math.sqrt(v * v + eps);
+  const dsdu = u / s;
+  const dtdv = v / t;
+
+  const diff = s - t;
+  const q = Math.sqrt(diff * diff + delta);
+  const d = 0.5 * (s + t + q);
+  // Partial derivatives of d
+  const dd_ds = 0.5 * (1.0 + diff / q);
+  const dd_dt = 0.5 * (1.0 - diff / q);
+  const dd_du = dd_ds * dsdu;
+  const dd_dv = dd_dt * dtdv;
+
+  // Plan coordinates (rounded-square plan: corners tuck gently inward, slight tip flare)
+  const u2 = u * u, v2 = v * v;
+  const u4 = u2 * u2, v4 = v2 * v2;
+  const cornerPinch = 0.055;
+  const X = half * u * (1.0 - cornerPinch * v4);
+  const Z = half * v * (1.0 - cornerPinch * u4);
+
+  const dX_du = half * (1.0 - cornerPinch * v4);
+  const dX_dv = half * u * (-4.0 * cornerPinch * v2 * v);
+  const dZ_du = half * v * (-4.0 * cornerPinch * u2 * u);
+  const dZ_dv = half * (1.0 - cornerPinch * u4);
+
+  // Height function Y(u, v):
+  // 1. Graceful concave pagoda slope reaching collarY cleanly along the collar perimeter!
+  const collarRatio = Math.min(0.62, cfg.collarSpan / cfg.span);
+  const slopeSpan = Math.max(0.25, 1.0 - collarRatio);
+  const sNorm = Math.min(1.0, Math.max(0.0, (1.0 - d) / slopeSpan));
+  const remPow = Math.pow(sNorm, 1.95);
+  const dSNorm_dd = (d > collarRatio && d < 1.0) ? -1.0 / slopeSpan : 0.0;
+  const dRem_dd = (sNorm > 0.0 && sNorm < 1.0) ? 1.95 * Math.pow(sNorm, 0.95) * dSNorm_dd : 0.0;
+  const hSlope = cfg.rise * (0.28 * sNorm + 0.72 * remPow);
+  const dhSlope_dd = cfg.rise * (0.28 * dSNorm_dd + 0.72 * dRem_dd);
+
+  // 2. Closed-form eave curl near corners (strong upturned corners)
+  const dClamp = Math.min(1.1, Math.max(0.0, d));
+  const dPow = Math.pow(dClamp, 3.4);
+  const ddPow_dd = dClamp > 0.0 ? 3.4 * Math.pow(dClamp, 2.4) : 0.0;
+  const st = s * t;
+  const stPow = Math.pow(st, 2.1);
+  const dstPow_dst = st > 0.0 ? 2.1 * Math.pow(st, 1.1) : 0.0;
+
+  const hCurl = cfg.curl * dPow * stPow;
+  const dhCurl_du = cfg.curl * (ddPow_dd * dd_du * stPow + dPow * dstPow_dst * (dsdu * t));
+  const dhCurl_dv = cfg.curl * (ddPow_dd * dd_dv * stPow + dPow * dstPow_dst * (s * dtdv));
+
+  // 3. Curved hip ridge crown along |u| == |v|
+  const wR = 0.085;
+  const expR = Math.exp(-(diff * diff) / (wR * wR));
+  const dR = Math.pow(dClamp, 1.3);
+  const ddR_dd = dClamp > 0.0 ? 1.3 * Math.pow(dClamp, 0.3) : 0.0;
+  const hRidge = cfg.ridgeAmp * dR * expR;
+  const dExp_ddiff = expR * (-2.0 * diff / (wR * wR));
+  const dhRidge_du = cfg.ridgeAmp * (ddR_dd * dd_du * expR + dR * dExp_ddiff * dsdu);
+  const dhRidge_dv = cfg.ridgeAmp * (ddR_dd * dd_dv * expR + dR * dExp_ddiff * (-dtdv));
+
+  const Y = cfg.eaveY + hSlope + hCurl + hRidge;
+  const dY_du = dhSlope_dd * dd_du + dhCurl_du + dhRidge_du;
+  const dY_dv = dhSlope_dd * dd_dv + dhCurl_dv + dhRidge_dv;
+
+  // Analytic surface tangents and upward normal: cross(dP/dv, dP/du)
+  const txU = dX_du, tyU = dY_du, tzU = dZ_du;
+  const txV = dX_dv, tyV = dY_dv, tzV = dZ_dv;
+  let nx = tyV * tzU - tzV * tyU;
+  let ny = tzV * txU - txV * tzU;
+  let nz = txV * tyU - tyV * txU;
+  const nLen = Math.hypot(nx, ny, nz) || 1.0;
+  nx /= nLen; ny /= nLen; nz /= nLen;
+  if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+
+  return { x: X, y: Y, z: Z, nx, ny, nz, d };
+}
+
+function buildLoftedRoof(cfg) {
+  const roofGroup = new THREE.Group();
+  const N = 96; // 96x96 = 18,432 tris per roof, ultra smooth at 1 m close-up
+
+  const vertCount = (N + 1) * (N + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const spans = new Float32Array(vertCount);
+
+  const soffitPositions = new Float32Array(vertCount * 3);
+  const soffitNormals = new Float32Array(vertCount * 3);
+
+  for (let j = 0; j <= N; j++) {
+    const v = -1.0 + (2.0 * j) / N;
+    for (let i = 0; i <= N; i++) {
+      const u = -1.0 + (2.0 * i) / N;
+      const idx = j * (N + 1) + i;
+      const p = evaluateRoofSurface(u, v, cfg);
+
+      positions[idx * 3] = p.x;
+      positions[idx * 3 + 1] = p.y;
+      positions[idx * 3 + 2] = p.z;
+
+      normals[idx * 3] = p.nx;
+      normals[idx * 3 + 1] = p.ny;
+      normals[idx * 3 + 2] = p.nz;
+
+      uvs[idx * 2] = 0.5 + 0.5 * u;
+      uvs[idx * 2 + 1] = 0.5 + 0.5 * v;
+      spans[idx] = cfg.span;
+
+      // Soffit underside offset ~0.16 m down along Y / normal
+      const thick = 0.14 + 0.06 * Math.max(0, 1.0 - p.d);
+      soffitPositions[idx * 3] = p.x * 0.996;
+      soffitPositions[idx * 3 + 1] = p.y - thick;
+      soffitPositions[idx * 3 + 2] = p.z * 0.996;
+
+      soffitNormals[idx * 3] = -p.nx;
+      soffitNormals[idx * 3 + 1] = -p.ny;
+      soffitNormals[idx * 3 + 2] = -p.nz;
+    }
+  }
+
+  // Triangulate aligning diagonals with the 4 hip ridges (|u| == |v|) so ridges never sawtooth!
+  const indices = [];
+  const soffitIndices = [];
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      const a = j * (N + 1) + i;
+      const b = a + 1;
+      const c = a + (N + 1);
+      const d = c + 1;
+
+      const uMid = -1.0 + (2.0 * (i + 0.5)) / N;
+      const vMid = -1.0 + (2.0 * (j + 0.5)) / N;
+      if (uMid * vMid >= 0) {
+        // Diagonal a -> d aligns with u = v ridge
+        indices.push(a, d, b, a, c, d);
+        soffitIndices.push(a, b, d, a, d, c);
+      } else {
+        // Diagonal b -> c aligns with u = -v ridge
+        indices.push(a, c, b, b, c, d);
+        soffitIndices.push(a, b, c, b, d, c);
+      }
+    }
+  }
+
+  const topGeo = new THREE.BufferGeometry();
+  topGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  topGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  topGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  topGeo.setAttribute('aRoofSpan', new THREE.BufferAttribute(spans, 1));
+  topGeo.setIndex(indices);
+
+  const topMesh = new THREE.Mesh(topGeo, MAT.roofTileMat);
+  topMesh.castShadow = true;
+  topMesh.receiveShadow = true;
+  roofGroup.add(topMesh);
+
+  // Warm-wood underside soffit
+  const soffitGeo = new THREE.BufferGeometry();
+  soffitGeo.setAttribute('position', new THREE.BufferAttribute(soffitPositions, 3));
+  soffitGeo.setAttribute('normal', new THREE.BufferAttribute(soffitNormals, 3));
+  soffitGeo.setIndex(soffitIndices);
+  const soffitMesh = new THREE.Mesh(soffitGeo, MAT.timberMat);
+  soffitMesh.castShadow = true;
+  soffitMesh.receiveShadow = true;
+  roofGroup.add(soffitMesh);
+
+  // Warm-wood fascia eave band closing the perimeter between top surface and soffit
+  const rimVerts = [];
+  const rimNormals = [];
+  const rimIdx = [];
+  const perimUVs = [];
+  for (let side = 0; side < 4; side++) {
+    for (let k = 0; k <= N; k++) {
+      const t = -1.0 + (2.0 * k) / N;
+      let u, v;
+      if (side === 0) { u = t; v = 1; }
+      else if (side === 1) { u = 1; v = -t; }
+      else if (side === 2) { u = -t; v = -1; }
+      else { u = -1; v = t; }
+
+      const p = evaluateRoofSurface(u, v, cfg);
+      const baseV = rimVerts.length / 3;
+      rimVerts.push(p.x, p.y, p.z);
+      rimVerts.push(p.x * 0.996, p.y - 0.14, p.z * 0.996);
+
+      const nVec = new THREE.Vector3(u, 0.1, v).normalize();
+      rimNormals.push(nVec.x, nVec.y, nVec.z, nVec.x, nVec.y, nVec.z);
+      perimUVs.push(k / N, 1, k / N, 0);
+
+      if (k < N) {
+        const a = baseV, b = baseV + 1, c = baseV + 2, d = baseV + 3;
+        rimIdx.push(a, b, d, a, d, c);
+      }
+    }
+  }
+  const rimGeo = new THREE.BufferGeometry();
+  rimGeo.setAttribute('position', new THREE.Float32BufferAttribute(rimVerts, 3));
+  rimGeo.setAttribute('normal', new THREE.Float32BufferAttribute(rimNormals, 3));
+  rimGeo.setAttribute('uv', new THREE.Float32BufferAttribute(perimUVs, 2));
+  rimGeo.setIndex(rimIdx);
+  const rimMesh = new THREE.Mesh(rimGeo, MAT.timberMat);
+  rimMesh.castShadow = true;
+  roofGroup.add(rimMesh);
+
+  // 4 Sculpted Hip Ridge Caps & Upturned Corner Finials
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const ridgePts = [];
+      const steps = 24;
+      for (let k = 0; k <= steps; k++) {
+        const frac = 0.18 + 0.82 * (k / steps);
+        const p = evaluateRoofSurface(sx * frac, sz * frac, cfg);
+        ridgePts.push(new THREE.Vector3(p.x, p.y + 0.055, p.z));
+      }
+      const ridgeCurve = new THREE.CatmullRomCurve3(ridgePts);
+      const ridgeGeo = new THREE.TubeGeometry(ridgeCurve, 28, 0.11, 8, false);
+      const ridgeMesh = new THREE.Mesh(ridgeGeo, MAT.roofTileMat);
+      ridgeMesh.castShadow = true;
+      roofGroup.add(ridgeMesh);
+
+      // Upturned corner ridge ornament cap tilted smoothly along the upturned eave tip
+      const tip = ridgePts[ridgePts.length - 1];
+      const prevTip = ridgePts[ridgePts.length - 2];
+      const tan = new THREE.Vector3().subVectors(tip, prevTip).normalize();
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.36, 10), MAT.goldBronzeMat);
+      cap.position.copy(tip).addScaledVector(tan, 0.08).add(new THREE.Vector3(0, 0.06, 0));
+      cap.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tan.clone().add(new THREE.Vector3(0, 0.35, 0)).normalize());
+      roofGroup.add(cap);
+    }
+  }
+
+  // Instanced Rafter Tails fanning beneath the eaves along all 4 sides (including diagonal corner fan!)
+  const rafterCountPerSide = Math.round(cfg.span * 1.45);
+  const totalRafters = rafterCountPerSide * 4 + 12;
+  const rafterGeo = makeChamferedBeamGeo(1.38, 0.085, 0.105, 0.015);
+  const rafterInst = new THREE.InstancedMesh(rafterGeo, MAT.timberMat, totalRafters);
+  rafterInst.castShadow = true;
+  const dummy = new THREE.Object3D();
+  let rIdx = 0;
+  for (let side = 0; side < 4; side++) {
+    for (let k = 0; k < rafterCountPerSide; k++) {
+      const t = -0.96 + (1.92 * k) / (rafterCountPerSide - 1);
+      let uOuter, vOuter, uInner, vInner;
+      if (side === 0) { uOuter = t; vOuter = 0.99; uInner = t * 0.84; vInner = 0.84; }
+      else if (side === 1) { uOuter = 0.99; vOuter = -t; uInner = 0.84; vInner = -t * 0.84; }
+      else if (side === 2) { uOuter = -t; vOuter = -0.99; uInner = -t * 0.84; vInner = -0.84; }
+      else { uOuter = -0.99; vOuter = t; uInner = -0.84; vInner = t * 0.84; }
+
+      const pOut = evaluateRoofSurface(uOuter, vOuter, cfg);
+      const pIn = evaluateRoofSurface(uInner, vInner, cfg);
+      const mid = new THREE.Vector3(
+        (pOut.x + pIn.x) * 0.5,
+        (pOut.y + pIn.y) * 0.5 - 0.19,
+        (pOut.z + pIn.z) * 0.5
+      );
+      dummy.position.copy(mid);
+      dummy.lookAt(pOut.x, pOut.y - 0.17, pOut.z);
+      dummy.updateMatrix();
+      rafterInst.setMatrixAt(rIdx++, dummy.matrix);
+    }
+  }
+  // Extra radial corner fan rafters under each upturned corner
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      for (const offset of [-0.05, 0.0, 0.05]) {
+        const uO = sx * (0.99 - Math.max(0, offset));
+        const vO = sz * (0.99 + Math.min(0, offset));
+        const pOut = evaluateRoofSurface(uO, vO, cfg);
+        const pIn = evaluateRoofSurface(sx * 0.82, sz * 0.82, cfg);
+        dummy.position.set(
+          (pOut.x + pIn.x) * 0.5,
+          (pOut.y + pIn.y) * 0.5 - 0.20,
+          (pOut.z + pIn.z) * 0.5
+        );
+        dummy.lookAt(pOut.x, pOut.y - 0.18, pOut.z);
+        dummy.updateMatrix();
+        rafterInst.setMatrixAt(rIdx++, dummy.matrix);
+      }
+    }
+  }
+  rafterInst.instanceMatrix.needsUpdate = true;
+  roofGroup.add(rafterInst);
+
+  // Instanced Dougong Bracket Clusters under the eave perimeter
+  const bracketHalf = (cfg.collarSpan * 0.5) + 0.55;
+  const bPerSide = Math.max(3, Math.round(cfg.span / 3.4));
+  const bPositions = [];
+  for (let s = 0; s < 4; s++) {
+    for (let k = 0; k < bPerSide; k++) {
+      const t = -0.86 + (1.72 * k) / (bPerSide - 1);
+      let bx, bz, rotY;
+      if (s === 0) { bx = t * bracketHalf; bz = bracketHalf; rotY = 0; }
+      else if (s === 1) { bx = bracketHalf; bz = -t * bracketHalf; rotY = Math.PI * 0.5; }
+      else if (s === 2) { bx = -t * bracketHalf; bz = -bracketHalf; rotY = Math.PI; }
+      else { bx = -bracketHalf; bz = t * bracketHalf; rotY = -Math.PI * 0.5; }
+      bPositions.push({ x: bx, z: bz, rotY });
+    }
+  }
+  // 3 stepped bracket arms per cluster (cap block + lower arm + upper arm)
+  const armLowGeo = makeChamferedBeamGeo(0.62, 0.16, 0.15, 0.015);
+  const armHighGeo = makeChamferedBeamGeo(0.95, 0.16, 0.15, 0.015);
+  const capBlockGeo = new THREE.BoxGeometry(0.28, 0.14, 0.28);
+
+  const armLowInst = new THREE.InstancedMesh(armLowGeo, MAT.darkTimberMat, bPositions.length);
+  const armHighInst = new THREE.InstancedMesh(armHighGeo, MAT.timberMat, bPositions.length);
+  const capInst = new THREE.InstancedMesh(capBlockGeo, MAT.darkTimberMat, bPositions.length);
+  const by = cfg.eaveY - 0.18;
+
+  for (let i = 0; i < bPositions.length; i++) {
+    const bp = bPositions[i];
+    dummy.rotation.set(0, bp.rotY, 0);
+    dummy.scale.set(1, 1, 1);
+
+    dummy.position.set(bp.x, by - 0.18, bp.z);
+    dummy.updateMatrix();
+    capInst.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(bp.x, by - 0.05, bp.z);
+    dummy.updateMatrix();
+    armLowInst.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(bp.x, by + 0.09, bp.z);
+    dummy.updateMatrix();
+    armHighInst.setMatrixAt(i, dummy.matrix);
+  }
+  capInst.instanceMatrix.needsUpdate = true;
+  armLowInst.instanceMatrix.needsUpdate = true;
+  armHighInst.instanceMatrix.needsUpdate = true;
+  roofGroup.add(capInst, armLowInst, armHighInst);
+
+  scene.add(roofGroup);
+}
+
+function buildUpperStorey(st, roofBelowCfg, idx) {
+  const grp = new THREE.Group();
+  const y0 = st.floorY;
+  const h = st.height;
+  const cH = st.coreHalf;
+  const bH = st.balconyHalf;
+
+  // Solid structural timber core plinth anchoring the storey directly into the roof collar below
+  const subCore = new THREE.Mesh(
+    new THREE.BoxGeometry(cH * 2 + 0.18, 1.35, cH * 2 + 0.18),
+    MAT.darkTimberMat
+  );
+  subCore.position.y = y0 - 0.55;
+  subCore.castShadow = true;
+  subCore.receiveShadow = true;
+  grp.add(subCore);
+
+  // Cantilevered perimeter floor joists & angled struts supporting the wrap-around balcony from the core
+  const joistLen = (bH - cH) + 0.35;
+  const joistGeo = makeChamferedBeamGeo(joistLen, 0.14, 0.18, 0.02);
+  const strutGeo = makeChamferedBeamGeo(joistLen * 1.18, 0.11, 0.12, 0.015);
+  for (let side = 0; side < 4; side++) {
+    const jCount = st.postsPerSide + 2;
+    for (let k = 0; k < jCount; k++) {
+      const t = -0.92 + (1.84 * k) / (jCount - 1);
+      const pPos = t * bH;
+      const distMid = cH + (bH - cH) * 0.48;
+      const rotY = side * Math.PI * 0.5;
+
+      const joist = new THREE.Mesh(joistGeo, MAT.darkTimberMat);
+      joist.rotation.y = rotY;
+      joist.position.set(
+        side === 1 ? distMid : side === 3 ? -distMid : pPos,
+        y0 - 0.06,
+        side === 0 ? distMid : side === 2 ? -distMid : pPos
+      );
+      grp.add(joist);
+
+      const strut = new THREE.Mesh(strutGeo, MAT.timberMat);
+      strut.rotation.y = rotY;
+      strut.rotation.x = side === 0 ? -0.42 : side === 2 ? 0.42 : 0;
+      strut.rotation.z = side === 1 ? 0.42 : side === 3 ? -0.42 : 0;
+      strut.position.set(
+        side === 1 ? distMid - 0.18 : side === 3 ? -(distMid - 0.18) : pPos,
+        y0 - 0.34,
+        side === 0 ? distMid - 0.18 : side === 2 ? -(distMid - 0.18) : pPos
+      );
+      grp.add(strut);
+    }
+  }
+
+  // Balcony deck platform (timber perimeter)
+  const balconySlab = new THREE.Mesh(
+    new THREE.BoxGeometry(bH * 2, 0.18, bH * 2),
+    MAT.darkTimberMat
+  );
+  balconySlab.position.y = y0 + 0.09;
+  balconySlab.castShadow = true;
+  balconySlab.receiveShadow = true;
+  grp.add(balconySlab);
+
+  // Wrap-around baluster railings on all 4 sides
+  const yRail = y0 + 0.18;
+  grp.add(buildBalusterRun(new THREE.Vector3(-bH + 0.12, 0, bH - 0.12), new THREE.Vector3(bH - 0.12, 0, bH - 0.12), yRail, 0.86, 0.30));
+  grp.add(buildBalusterRun(new THREE.Vector3(bH - 0.12, 0, bH - 0.12), new THREE.Vector3(bH - 0.12, 0, -bH + 0.12), yRail, 0.86, 0.30));
+  grp.add(buildBalusterRun(new THREE.Vector3(bH - 0.12, 0, -bH + 0.12), new THREE.Vector3(-bH + 0.12, 0, -bH + 0.12), yRail, 0.86, 0.30));
+  grp.add(buildBalusterRun(new THREE.Vector3(-bH + 0.12, 0, -bH + 0.12), new THREE.Vector3(-bH + 0.12, 0, bH - 0.12), yRail, 0.86, 0.30));
+
+  // Timber posts at corners & intermediate bays
+  const postGeo = makeChamferedPostGeo(0.24, h, 0.045);
+  const count = st.postsPerSide;
+  for (let i = 0; i < count; i++) {
+    const t = -1.0 + (2.0 * i) / (count - 1);
+    const pos = t * cH;
+    // Front & back
+    for (const sz of [-1, 1]) {
+      const p = new THREE.Mesh(postGeo, MAT.timberMat);
+      p.position.set(pos, y0 + 0.16, sz * cH);
+      p.castShadow = true;
+      grp.add(p);
+    }
+    // Left & right (skip corners already placed)
+    if (i > 0 && i < count - 1) {
+      for (const sx of [-1, 1]) {
+        const p = new THREE.Mesh(postGeo, MAT.timberMat);
+        p.position.set(sx * cH, y0 + 0.16, pos);
+        p.castShadow = true;
+        grp.add(p);
+      }
+    }
+  }
+
+  // Top tie beams
+  for (const s of [-1, 1]) {
+    const bZ = new THREE.Mesh(makeChamferedBeamGeo(cH * 2 + 0.28, 0.26, 0.28, 0.03), MAT.darkTimberMat);
+    bZ.position.set(0, y0 + h, s * cH);
+    bZ.rotation.y = Math.PI / 2;
+    grp.add(bZ);
+    const bX = new THREE.Mesh(makeChamferedBeamGeo(cH * 2 + 0.28, 0.26, 0.28, 0.03), MAT.darkTimberMat);
+    bX.position.set(s * cH, y0 + h, 0);
+    grp.add(bX);
+  }
+
+  // Glowing amber translucent window panels & timber wainscot on all 4 sides (including rear!)
+  const wallW = cH * 2 - 0.28;
+  const winH = h - 1.10;
+  for (let side = 0; side < 4; side++) {
+    const wGrp = new THREE.Group();
+    const rotY = side * Math.PI * 0.5;
+    wGrp.rotation.y = rotY;
+
+    const wainscot = new THREE.Mesh(new THREE.BoxGeometry(wallW, 0.72, 0.16), MAT.darkTimberMat);
+    wainscot.position.set(0, y0 + 0.18 + 0.36, cH);
+    wGrp.add(wainscot);
+
+    const winPanel = new THREE.Mesh(new THREE.BoxGeometry(wallW, winH, 0.08), MAT.amberWindowMat);
+    winPanel.position.set(0, y0 + 0.90 + winH * 0.5, cH);
+    wGrp.add(winPanel);
+
+    const topFrieze = new THREE.Mesh(new THREE.BoxGeometry(wallW, 0.36, 0.16), MAT.timberMat);
+    topFrieze.position.set(0, y0 + h - 0.18, cH);
+    wGrp.add(topFrieze);
+
+    // Rear side (side === 2, -Z) also gets a timber framed balcony door silhouette
+    if (side === 2) {
+      const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.45, winH + 0.55, 0.15), MAT.darkTimberMat);
+      doorFrame.position.set(0, y0 + 0.18 + (winH + 0.55) * 0.5, cH + 0.02);
+      wGrp.add(doorFrame);
+      const doorGlow = new THREE.Mesh(new THREE.BoxGeometry(1.18, winH + 0.25, 0.17), MAT.amberWindowMat);
+      doorGlow.position.set(0, y0 + 0.32 + (winH + 0.25) * 0.5, cH + 0.03);
+      wGrp.add(doorGlow);
+    }
+
+    grp.add(wGrp);
+  }
+
+  // 4 Hanging Corner Lanterns beneath the roof above this storey
+  const roofAbove = CFG.roofs[idx + 1];
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const lx = sx * (roofAbove.span * 0.43);
+      const lz = sz * (roofAbove.span * 0.43);
+      const cornerP = evaluateRoofSurface(sx * 0.88, sz * 0.88, roofAbove);
+      const ly = cornerP.y - 0.62;
+      const lan = buildLantern(0.21, 0.48);
+      lan.position.set(lx, ly, lz);
+      grp.add(lan);
+      addLanternHalo(new THREE.Vector3(lx, ly, lz), 1.45, 0.28);
+    }
+  }
+
+  scene.add(grp);
+}
+
+function buildFinial() {
+  const grp = new THREE.Group();
+  const y0 = CFG.finialBaseY;
+  // Square roban base + circular bowl + spire pole + 7 kurin rings + hoju jewel ball + tip
+  const roban = new THREE.Mesh(makeChamferedBeamGeo(1.05, 0.36, 1.05, 0.06), MAT.bronzeMat);
+  roban.position.y = y0 + 0.18;
+  grp.add(roban);
+
+  const bowlPts = [
+    new THREE.Vector2(0.001, 0),
+    new THREE.Vector2(0.46, 0),
+    new THREE.Vector2(0.50, 0.16),
+    new THREE.Vector2(0.36, 0.36),
+    new THREE.Vector2(0.22, 0.46),
+    new THREE.Vector2(0.001, 0.48)
+  ];
+  const bowl = new THREE.Mesh(new THREE.LatheGeometry(bowlPts, 24), MAT.goldBronzeMat);
+  bowl.position.y = y0 + 0.36;
+  grp.add(bowl);
+
+  const totalH = CFG.finialTopY - y0; // ~3.58 m
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, totalH - 0.55, 16), MAT.goldBronzeMat);
+  pole.position.y = y0 + 0.48 + (totalH - 0.55) * 0.5;
+  grp.add(pole);
+
+  // 7 graduated sacred rings (kurin)
+  for (let i = 0; i < 7; i++) {
+    const r = 0.36 - i * 0.032;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.035, 10, 24), MAT.goldBronzeMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = y0 + 0.98 + i * 0.24;
+    grp.add(ring);
+  }
+
+  // Ornamental sacred jewel ball (hoju) & needle tip
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 16), MAT.goldBronzeMat);
+  ball.scale.set(1, 1.25, 1);
+  ball.position.y = CFG.finialTopY - 0.46;
+  grp.add(ball);
+
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.45, 14), MAT.goldBronzeMat);
+  tip.position.y = CFG.finialTopY - 0.15;
+  grp.add(tip);
+
+  scene.add(grp);
+}
+
+// ============================================================================
+// 11. TERRACE FURNITURE, POST LANTERNS, BONSAI & FOOT-OF-STAIR STONE LANTERNS
+// ============================================================================
+function buildTerraceProps() {
+  const props = new THREE.Group();
+  const yD = CFG.deckTopY;
+
+  // 11A. 8 Round Outdoor Dining Tables with 4 Chairs each (around terrace deck)
+  const tableLocs = [
+    [-11.8, 10.8], [-11.8, 4.5],
+    [11.8, 10.8],  [11.8, 4.5],
+    [-11.8, -5.0], [-11.8, -10.8],
+    [11.8, -5.0],  [11.8, -10.8]
+  ];
+
+  // Instanced tables & chairs for 60fps performance
+  const tPts = [
+    new THREE.Vector2(0.001, 0),
+    new THREE.Vector2(0.38, 0),
+    new THREE.Vector2(0.36, 0.04),
+    new THREE.Vector2(0.14, 0.12),
+    new THREE.Vector2(0.075, 0.45),
+    new THREE.Vector2(0.11, 0.68),
+    new THREE.Vector2(0.68, 0.71),
+    new THREE.Vector2(0.68, 0.76),
+    new THREE.Vector2(0.001, 0.76)
+  ];
+  const tableInst = new THREE.InstancedMesh(new THREE.LatheGeometry(tPts, 24), MAT.timberMat, tableLocs.length);
+  tableInst.castShadow = true;
+  tableInst.receiveShadow = true;
+
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < tableLocs.length; i++) {
+    const [tx, tz] = tableLocs[i];
+    dummy.position.set(tx, yD, tz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    tableInst.setMatrixAt(i, dummy.matrix);
+
+    // 4 chairs placed cleanly around each table
+    for (let c = 0; c < 4; c++) {
+      const ang = (c / 4) * Math.PI * 2 + 0.35 + i * 0.2;
+      const ch = buildChair();
+      ch.position.set(tx + Math.cos(ang) * 0.98, yD, tz + Math.sin(ang) * 0.98);
+      ch.rotation.y = -ang - Math.PI * 0.5;
+      props.add(ch);
+    }
+  }
+  tableInst.instanceMatrix.needsUpdate = true;
+  props.add(tableInst);
+
+  // 11B. Short Lantern Posts with Glowing Orbs around the terrace edge
+  const postLocations = [
+    [-3.4, 15.65], [3.4, 15.65],
+    [-11.2, 15.65], [11.2, 15.65],
+    [-15.65, 9.8], [15.65, 9.8],
+    [-15.65, 0.0], [15.65, 0.0],
+    [-15.65, -9.8], [15.65, -9.8],
+    [-11.2, -15.65], [11.2, -15.65],
+    [-2.0, -15.65], [2.0, -15.65]
+  ];
+  const postShaftGeo = makeChamferedPostGeo(0.16, 1.35, 0.03);
+  const orbGeo = new THREE.SphereGeometry(0.18, 16, 12);
+  const capConeGeo = new THREE.ConeGeometry(0.24, 0.14, 8);
+
+  const postInst = new THREE.InstancedMesh(postShaftGeo, MAT.darkTimberMat, postLocations.length);
+  const orbInst = new THREE.InstancedMesh(orbGeo, MAT.lanternGlassMat, postLocations.length);
+  const capInst = new THREE.InstancedMesh(capConeGeo, MAT.bronzeMat, postLocations.length);
+  postInst.castShadow = true;
+
+  for (let i = 0; i < postLocations.length; i++) {
+    const [px, pz] = postLocations[i];
+    dummy.position.set(px, yD, pz);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    postInst.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(px, yD + 1.50, pz);
+    dummy.updateMatrix();
+    orbInst.setMatrixAt(i, dummy.matrix);
+
+    dummy.position.set(px, yD + 1.68, pz);
+    dummy.updateMatrix();
+    capInst.setMatrixAt(i, dummy.matrix);
+
+    addLanternHalo(new THREE.Vector3(px, yD + 1.50, pz), 1.15, 0.26);
+  }
+  postInst.instanceMatrix.needsUpdate = true;
+  orbInst.instanceMatrix.needsUpdate = true;
+  capInst.instanceMatrix.needsUpdate = true;
+  props.add(postInst, orbInst, capInst);
+
+  // 11C. Ground-Level Roof 1 Hanging Corner Lanterns
+  const r1 = CFG.roofs[0];
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const lx = sx * (r1.span * 0.44);
+      const lz = sz * (r1.span * 0.44);
+      const cp = evaluateRoofSurface(sx * 0.89, sz * 0.89, r1);
+      const lan = buildLantern(0.26, 0.56);
+      lan.position.set(lx, cp.y - 0.68, lz);
+      props.add(lan);
+      addLanternHalo(new THREE.Vector3(lx, cp.y - 0.68, lz), 1.6, 0.30);
+    }
+  }
+
+  // 11D. Two Foot-of-Stair Features: Round Wooden Pedestals + Stone Lantern + Bonsai + Lamp Post
+  for (const side of [-1, 1]) {
+    const baseX = side * 4.85;
+    const baseZ = 22.90;
+
+    // Round wooden pedestal (lathed)
+    const pedPts = [
+      new THREE.Vector2(0.001, 0),
+      new THREE.Vector2(1.26, 0),
+      new THREE.Vector2(1.22, 0.14),
+      new THREE.Vector2(1.04, 0.22),
+      new THREE.Vector2(1.00, 0.62),
+      new THREE.Vector2(1.20, 0.70),
+      new THREE.Vector2(1.20, 0.78),
+      new THREE.Vector2(0.001, 0.78)
+    ];
+    const ped = new THREE.Mesh(new THREE.LatheGeometry(pedPts, 32), MAT.timberMat);
+    ped.position.set(baseX, 0, baseZ);
+    ped.castShadow = true;
+    ped.receiveShadow = true;
+    props.add(ped);
+
+    // Traditional Carved Stone Lantern (Toro) on pedestal
+    const toro = new THREE.Group();
+    toro.position.set(baseX - side * 0.40, 0.78, baseZ - 0.12);
+
+    const tBasePts = [
+      new THREE.Vector2(0.001, 0),
+      new THREE.Vector2(0.36, 0),
+      new THREE.Vector2(0.30, 0.16),
+      new THREE.Vector2(0.14, 0.26),
+      new THREE.Vector2(0.12, 0.88),
+      new THREE.Vector2(0.30, 0.98),
+      new THREE.Vector2(0.30, 1.08),
+      new THREE.Vector2(0.001, 1.08)
+    ];
+    const tShaft = new THREE.Mesh(new THREE.LatheGeometry(tBasePts, 10), MAT.stoneMat);
+    tShaft.castShadow = true;
+    toro.add(tShaft);
+
+    // Glowing firebox
+    const firebox = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.28, 6), MAT.lanternGlassMat);
+    firebox.position.y = 1.22;
+    toro.add(firebox);
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.30, 0.04), MAT.stoneMat);
+      bar.position.set(Math.cos(a) * 0.19, 1.22, Math.sin(a) * 0.19);
+      toro.add(bar);
+    }
+
+    // Pagoda stone cap & finial
+    const tCap = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.30, 6), MAT.stoneMat);
+    tCap.position.y = 1.50;
+    tCap.castShadow = true;
+    toro.add(tCap);
+    const tGem = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), MAT.stoneMat);
+    tGem.position.y = 1.68;
+    toro.add(tGem);
+
+    props.add(toro);
+    addLanternHalo(new THREE.Vector3(baseX - side * 0.40, 2.00, baseZ - 0.12), 1.35, 0.32);
+
+    // Small Bonsai Tree in ceramic tray beside the stone lantern on the same wooden pedestal
+    const bonsai = buildBonsaiTree(side);
+    bonsai.position.set(baseX + side * 0.42, 0.78, baseZ + 0.22);
+    props.add(bonsai);
+
+    // Glowing Lamp Post right beside each pedestal
+    const lampX = baseX + side * 1.65;
+    const lampZ = baseZ - 0.35;
+    const lPost = new THREE.Mesh(makeChamferedPostGeo(0.18, 2.55, 0.035), MAT.darkTimberMat);
+    lPost.position.set(lampX, 0, lampZ);
+    lPost.castShadow = true;
+    props.add(lPost);
+
+    const lHead = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.36, 8), MAT.lanternGlassMat);
+    lHead.position.set(lampX, 2.72, lampZ);
+    props.add(lHead);
+
+    const lCap = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.20, 8), MAT.bronzeMat);
+    lCap.position.set(lampX, 2.98, lampZ);
+    props.add(lCap);
+
+    addLanternHalo(new THREE.Vector3(lampX, 2.72, lampZ), 1.55, 0.34);
+  }
+
+  scene.add(props);
+}
+
+function buildBonsaiTree(seed = 1) {
+  const grp = new THREE.Group();
+  // Ceramic pot
+  const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.26, 0.16, 18), MAT.ceramicPotMat);
+  pot.position.y = 0.08;
+  pot.castShadow = true;
+  grp.add(pot);
+
+  // Winding trunk via TubeGeometry
+  const trunkCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.14, 0),
+    new THREE.Vector3(seed * 0.10, 0.34, 0.06),
+    new THREE.Vector3(-seed * 0.08, 0.56, -0.05),
+    new THREE.Vector3(seed * 0.06, 0.78, 0.02)
+  ]);
+  const trunk = new THREE.Mesh(new THREE.TubeGeometry(trunkCurve, 14, 0.055, 8, false), MAT.bonsaiTrunkMat);
+  trunk.castShadow = true;
+  grp.add(trunk);
+
+  // Branching limbs + layered foliage pad clusters
+  const pads = [
+    { pos: [seed * 0.24, 0.44, 0.12], rx: 0.24, ry: 0.09 },
+    { pos: [-seed * 0.22, 0.60, -0.10], rx: 0.22, ry: 0.085 },
+    { pos: [seed * 0.08, 0.84, 0.04], rx: 0.28, ry: 0.11 },
+    { pos: [-seed * 0.05, 0.72, 0.18], rx: 0.18, ry: 0.08 }
+  ];
+  for (const pd of pads) {
+    const bCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, pd.pos[1] - 0.14, 0),
+      new THREE.Vector3(pd.pos[0] * 0.7, pd.pos[1] - 0.04, pd.pos[2] * 0.7),
+      new THREE.Vector3(pd.pos[0], pd.pos[1], pd.pos[2])
+    ]);
+    const branch = new THREE.Mesh(new THREE.TubeGeometry(bCurve, 8, 0.022, 6, false), MAT.bonsaiTrunkMat);
+    grp.add(branch);
+
+    // Cluster of overlapping organic spheres for lush foliage cloud
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2 + seed;
+      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(pd.rx * 0.52, 2), MAT.bonsaiLeafMat);
+      puff.scale.set(1.25, 0.52, 1.15);
+      puff.position.set(
+        pd.pos[0] + (k === 0 ? 0 : Math.cos(a) * pd.rx * 0.45),
+        pd.pos[1] + (k === 0 ? 0.03 : 0),
+        pd.pos[2] + (k === 0 ? 0 : Math.sin(a) * pd.rx * 0.45)
+      );
+      puff.castShadow = true;
+      grp.add(puff);
+    }
+  }
+  return grp;
+}
+
+// ============================================================================
+// 12. STUDIO LIGHTING (8 REAL POINT LIGHTS + WARM KEY + COOL REAR RIM)
+// ============================================================================
+function setupLighting() {
+  // Subtle dark studio ambient fill
+  const hemi = new THREE.HemisphereLight(0x283244, 0x16120e, 0.42);
+  scene.add(hemi);
+
+  // Warm key directional light with tight soft shadow map
+  const keyLight = new THREE.DirectionalLight(0xffe1be, 1.35);
+  keyLight.position.set(26, 44, 32);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(2048, 2048);
+  keyLight.shadow.camera.near = 10;
+  keyLight.shadow.camera.far = 110;
+  keyLight.shadow.camera.left = -26;
+  keyLight.shadow.camera.right = 26;
+  keyLight.shadow.camera.top = 36;
+  keyLight.shadow.camera.bottom = -12;
+  keyLight.shadow.bias = -0.0012;
+  keyLight.shadow.normalBias = 0.045;
+  scene.add(keyLight);
+
+  // Weak cool rim light from behind (-Z) to separate roof silhouettes from dark studio
+  const rimLight = new THREE.DirectionalLight(0x7898c8, 0.62);
+  rimLight.position.set(-18, 28, -38);
+  scene.add(rimLight);
+
+  // 8 calibrated warm point lights (#ffb35c / #ff9d42) for the main light pools
+  const pointConfigs = [
+    { pos: [0, 5.4, 2.2],    color: 0xffad52, intensity: 48, distance: 22, decay: 1.55 }, // 1. Base pavilion interior & glazed doors
+    { pos: [0, 2.8, 21.8],   color: 0xffb35c, intensity: 28, distance: 16, decay: 1.65 }, // 2. Stair foot, pedestals & stone lanterns
+    { pos: [-11.5, 5.0, 8.5], color: 0xffa84c, intensity: 22, distance: 15, decay: 1.70 }, // 3. Left terrace dining pool
+    { pos: [11.5, 5.0, 8.5],  color: 0xffa84c, intensity: 22, distance: 15, decay: 1.70 }, // 4. Right terrace dining pool
+    { pos: [0, 5.2, -10.5],  color: 0xffa84c, intensity: 24, distance: 16, decay: 1.65 }, // 5. Rear balcony & service stair pool
+    { pos: [0, 12.2, 0],     color: 0xffaa4d, intensity: 40, distance: 18, decay: 1.55 }, // 6. Storey 1 warm ring
+    { pos: [0, 18.4, 0],     color: 0xffaa4d, intensity: 32, distance: 15, decay: 1.60 }, // 7. Storey 2 warm ring
+    { pos: [0, 24.1, 0],     color: 0xffb35c, intensity: 24, distance: 14, decay: 1.65 }  // 8. Storey 3 & top eave glow
+  ];
+
+  for (const pc of pointConfigs) {
+    const pl = new THREE.PointLight(pc.color, pc.intensity, pc.distance, pc.decay);
+    pl.position.set(pc.pos[0], pc.pos[1], pc.pos[2]);
+    scene.add(pl);
+  }
+}
+
+// ============================================================================
+// 13. ASSEMBLE SCENE
+// ============================================================================
+buildStudio();
+buildPlinthAndDeck();
+buildAllStairsAndTerraceRailings();
+buildBasePavilion();
+for (const roofCfg of CFG.roofs) {
+  buildLoftedRoof(roofCfg);
+}
+for (let i = 0; i < CFG.storeys.length; i++) {
+  buildUpperStorey(CFG.storeys[i], CFG.roofs[i], i);
+}
+buildFinial();
+buildTerraceProps();
+setupLighting();
+
+// ============================================================================
+// 14. DRONE CAMERA RIG (5-SHOT CLOSED CATMULL-ROM + DAMPED ORBIT TAKEOVER)
+// ============================================================================
+// Waypoints carefully crafted so shots (a)-(e) flow seamlessly in a loop
+const droneWaypoints = [
+  // Shot (a): Hero view front 3/4, ~35 m up and ~30 deg downward tilt framing full finial to stair foot
+  { pos: new THREE.Vector3(35.5, 36.0, 49.5), tgt: new THREE.Vector3(0.0, 12.8, 2.5), weight: 1.5 },
+  // Shot (b): ~40 m radius orbit rising past the four roofs around side & rear
+  { pos: new THREE.Vector3(40.0, 17.5, 8.0),  tgt: new THREE.Vector3(0.0, 14.5, 0.0), weight: 1.0 },
+  { pos: new THREE.Vector3(22.0, 22.5, -33.5), tgt: new THREE.Vector3(0.0, 15.5, 0.0), weight: 1.0 },
+  { pos: new THREE.Vector3(-28.0, 26.5, -28.0), tgt: new THREE.Vector3(0.0, 14.5, 0.0), weight: 1.0 },
+  { pos: new THREE.Vector3(-36.5, 14.0, 14.0), tgt: new THREE.Vector3(0.0, 10.0, 0.0), weight: 1.0 },
+  // Shot (c): Low flight up the main staircase toward glowing doors, then tilt over terrace tables
+  { pos: new THREE.Vector3(0.0, 2.4, 29.0),   tgt: new THREE.Vector3(0.0, 4.2, 12.0), weight: 1.1 },
+  { pos: new THREE.Vector3(0.0, 4.6, 18.2),   tgt: new THREE.Vector3(0.0, 5.1, 4.0),  weight: 1.3 },
+  { pos: new THREE.Vector3(-7.4, 7.2, 13.8),  tgt: new THREE.Vector3(-11.8, 3.6, 7.8), weight: 1.2 },
+  // Shot (d): Tilt-up along the tiers to the finial against the dark backdrop
+  { pos: new THREE.Vector3(12.5, 9.0, 17.5),  tgt: new THREE.Vector3(0.0, 20.5, 0.0), weight: 1.1 },
+  { pos: new THREE.Vector3(14.5, 22.0, 18.5), tgt: new THREE.Vector3(0.0, 29.2, 0.0), weight: 1.3 },
+  // Shot (e): Pull-back smoothly looping back into Shot (a)
+  { pos: new THREE.Vector3(27.5, 31.5, 37.5), tgt: new THREE.Vector3(0.0, 16.0, 1.5), weight: 1.0 }
+];
+
+const posCurve = new THREE.CatmullRomCurve3(
+  droneWaypoints.map(w => w.pos),
+  true,
+  'centripetal',
+  0.5
+);
+const tgtCurve = new THREE.CatmullRomCurve3(
+  droneWaypoints.map(w => w.tgt),
+  true,
+  'centripetal',
+  0.5
+);
+
+// Eased speed profile along closed spline (gentle deceleration on hero/detail segments)
+function easedSplineU(rawU) {
+  const u = ((rawU % 1) + 1) % 1;
+  // Subtle cosine speed modulation synchronized with the 5 shot phases
+  const mod = 0.016 * Math.sin(u * Math.PI * 2 * 5.0);
+  return ((u + mod) % 1 + 1) % 1;
+}
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.minDistance = 2.0;
+controls.maxDistance = 120.0;
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.enabled = false;
+
+// State machine: 'drone' | 'user' | 'blend'
+let camMode = 'drone';
+let dronePhase = 0.0;
+const CYCLE_SECONDS = 54.0;
+let lastInteractionTime = -100;
+const IDLE_RESUME_SEC = 8.0;
+
+let blendStartPos = new THREE.Vector3();
+let blendStartTgt = new THREE.Vector3();
+let blendStartTime = 0;
+const BLEND_DURATION = 2.4;
+
+function findNearestSplineU(pos) {
+  const samples = 180;
+  let bestU = 0;
+  let bestD2 = Infinity;
+  const tmp = new THREE.Vector3();
+  for (let i = 0; i < samples; i++) {
+    const u = i / samples;
+    posCurve.getPointAt(u, tmp);
+    const d2 = tmp.distanceToSquared(pos);
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestU = u;
+    }
+  }
+  return bestU;
+}
+
+function onUserInput() {
+  lastInteractionTime = performance.now() * 0.001;
+  if (camMode !== 'user') {
+    camMode = 'user';
+    controls.enabled = true;
+    // Preserve current look target along camera forward if coming from drone
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    if (controls.target.distanceTo(camera.position) < 0.5) {
+      controls.target.copy(camera.position).addScaledVector(fwd, 18);
+    }
+    controls.update();
+  }
+}
+
+const dom = renderer.domElement;
+dom.addEventListener('pointerdown', onUserInput, { passive: true });
+dom.addEventListener('wheel', onUserInput, { passive: true });
+dom.addEventListener('touchstart', onUserInput, { passive: true });
+
+// Optional URL pose override for automated headless camera verification (no UI/HUD)
+const urlParams = new URLSearchParams(window.location.search);
+let fixedCameraPose = null;
+if (urlParams.has('cam')) {
+  const nums = urlParams.get('cam').split(',').map(Number);
+  if (nums.length >= 6 && nums.every(Number.isFinite)) {
+    fixedCameraPose = {
+      pos: new THREE.Vector3(nums[0], nums[1], nums[2]),
+      tgt: new THREE.Vector3(nums[3], nums[4], nums[5])
+    };
+    camera.position.copy(fixedCameraPose.pos);
+    camera.lookAt(fixedCameraPose.tgt);
+  }
+}
+
+window.addEventListener('resize', () => {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  composer.setSize(w, h);
+});
+
+// ============================================================================
+// 15. ANIMATION LOOP
+// ============================================================================
+const tmpPos = new THREE.Vector3();
+const tmpTgt = new THREE.Vector3();
+const tmpFwd = new THREE.Vector3();
+let prevTime = performance.now() * 0.001;
+
+// Initialize camera cleanly at Shot (a)
+if (!fixedCameraPose) {
+  posCurve.getPointAt(0, camera.position);
+  tgtCurve.getPointAt(0, tmpTgt);
+  camera.lookAt(tmpTgt);
+  controls.target.copy(tmpTgt);
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const now = performance.now() * 0.001;
+  const dt = Math.min(0.05, now - prevTime);
+  prevTime = now;
+
+  if (!fixedCameraPose) {
+    if (camMode === 'user') {
+      controls.update();
+      if (now - lastInteractionTime >= IDLE_RESUME_SEC) {
+        camMode = 'blend';
+        controls.enabled = false;
+        blendStartPos.copy(camera.position);
+        blendStartTgt.copy(controls.target);
+        blendStartTime = now;
+        dronePhase = findNearestSplineU(camera.position);
+      }
+    } else if (camMode === 'blend') {
+      const alphaRaw = Math.min(1, (now - blendStartTime) / BLEND_DURATION);
+      const alpha = alphaRaw * alphaRaw * (3 - 2 * alphaRaw); // smoothstep
+      dronePhase = (dronePhase + dt / CYCLE_SECONDS) % 1;
+      const u = easedSplineU(dronePhase);
+      posCurve.getPointAt(u, tmpPos);
+      tgtCurve.getPointAt(u, tmpTgt);
+
+      camera.position.lerpVectors(blendStartPos, tmpPos, alpha);
+      controls.target.lerpVectors(blendStartTgt, tmpTgt, alpha);
+      camera.lookAt(controls.target);
+      if (alphaRaw >= 1) camMode = 'drone';
+    } else {
+      dronePhase = (dronePhase + dt / CYCLE_SECONDS) % 1;
+      const u = easedSplineU(dronePhase);
+      posCurve.getPointAt(u, tmpPos);
+      tgtCurve.getPointAt(u, tmpTgt);
+
+      // Subtle handheld drift (micro translation < 0.03 m, roll < 0.16 deg)
+      const driftX = Math.sin(now * 0.65) * 0.022 + Math.cos(now * 1.13) * 0.010;
+      const driftY = Math.cos(now * 0.52) * 0.020;
+      tmpPos.x += driftX;
+      tmpPos.y += driftY;
+
+      camera.position.copy(tmpPos);
+      controls.target.copy(tmpTgt);
+      camera.lookAt(tmpTgt);
+
+      // Apply organic roll strictly under 0.2 degrees (0.00349 rad)
+      const rollRad = (Math.sin(now * 0.43) * 0.10 + Math.cos(now * 0.79) * 0.05) * (Math.PI / 180);
+      tmpFwd.subVectors(tmpTgt, tmpPos).normalize();
+      camera.rotateOnWorldAxis(tmpFwd, rollRad);
+    }
+  }
+
+  // Billboard analytic lantern halos toward the active camera
+  for (let i = 0; i < haloMeshes.length; i++) {
+    haloMeshes[i].quaternion.copy(camera.quaternion);
+  }
+
+  composer.render();
+}
+animate();
+</script>
+</body>
+</html>

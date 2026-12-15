@@ -106,5 +106,11 @@
     "title": "Pocket World 3D — Monumental Equestrian Memorial",
     "file": "pocket-world-equestrian-memorial.html",
     "description": "Collectible floating 3D architectural diorama of a monumental equestrian memorial with an asymmetrical curved colonnade, 4 domed corner pavilions, 360+ instanced turned balusters, crouching bronze lions, custom snow/autumn shaders, cross-section cutaway, explode layers, and GSAP camera presets."
+  },
+  {
+    "id": "timber-pagoda",
+    "title": "Four-Roofed Timber Pagoda",
+    "file": "timber-pagoda.html",
+    "description": "Warm-lit four-roofed timber pagoda rising 32 m from a stepped chamfered terrace with parametric curved roofs, closed-form ceramic tile courses, glazed double doors, bonsai & stone lantern pedestals, rear service stair, and a 5-shot Catmull-Rom drone flight with 8 s idle OrbitControls takeover."
   }
 ]
