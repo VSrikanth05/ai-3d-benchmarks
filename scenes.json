@@ -112,5 +112,11 @@
     "title": "Four-Roofed Timber Pagoda",
     "file": "timber-pagoda.html",
     "description": "Warm-lit four-roofed timber pagoda rising 32 m from a stepped chamfered terrace with parametric curved roofs, closed-form ceramic tile courses, glazed double doors, bonsai & stone lantern pedestals, rear service stair, and a 5-shot Catmull-Rom drone flight with 8 s idle OrbitControls takeover."
+  },
+  {
+    "id": "aetheria",
+    "title": "AETHERIA: The Self-Mutating God-Box Terrarium",
+    "file": "aetheria.html",
+    "description": "Floating mossy island whose physics, liquid, light and creatures are rewritten by typed prompts. Rapier rigid-body physics, custom GLSL liquid pool, editable live laws with crash rollback, 5 presets and Random Chaos. Works offline by keyword, with optional live AI using your own API key."
   }
 ]

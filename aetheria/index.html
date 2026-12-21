@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#07131d" />
+    <meta name="description" content="An interactive 3D terrarium whose physics, liquid, light and creatures are rewritten live by natural language." />
+    <title>AETHERIA: The Self-Mutating God-Box Terrarium</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 3l11 7v12l-11 7-11-7V10z' fill='%230b2330' stroke='%235fe3d6' stroke-width='2'/%3E%3Cpath d='M16 9l4 9-4 5-4-5z' fill='%235fe3d6'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="stage" aria-label="Interactive 3D terrarium. Press on the island to interact, drag outside it to orbit, scroll to zoom."></div>
+    <div id="hud"></div>
+    <div id="boot" role="status">
+      <span class="boot-mark" aria-hidden="true"></span>
+      <span id="boot-text">Growing the terrarium</span>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
