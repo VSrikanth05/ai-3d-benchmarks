@@ -26,7 +26,7 @@ Opening the showcase URL above plays **Chandrayaan-3 Landing** fullscreen right 
 | 14 | **macOS Sequoia — Interactive Desktop (Gemini 4 Neon)** | [Play](https://vsrikanth05.github.io/ai-3d-benchmarks/?scene=macos-sequoia-desktop) | [Standalone](https://vsrikanth05.github.io/ai-3d-benchmarks/macos_sequoia_interactive_desktop.html) | [`macos_sequoia_interactive_desktop.html`](./macos_sequoia_interactive_desktop.html) |
 | 15 | **Jensen Huang: The 11-Day Comeback (Arcade Game — Gemini 4 Neon)** | [Play](https://vsrikanth05.github.io/ai-3d-benchmarks/?scene=jensen-huang-11-day-comeback) | [Standalone](https://vsrikanth05.github.io/ai-3d-benchmarks/jensen-huang-11-day-comeback.html) | [`jensen-huang-11-day-comeback.html`](./jensen-huang-11-day-comeback.html) |
 | 16 | **The Taj Mahal Testnet — Physics & Simulation Stress Tests** | [Play](https://vsrikanth05.github.io/ai-3d-benchmarks/?scene=taj-mahal-testnet) | [Standalone](https://vsrikanth05.github.io/ai-3d-benchmarks/taj-mahal-testnet.html) | [`taj-mahal-testnet.html`](./taj-mahal-testnet.html) |
-| 17 | **AETHERIA: The Self-Mutating God-Box Terrarium** | [Play](https://vsrikanth05.github.io/ai-3d-benchmarks/?scene=aetheria) | [Standalone](https://vsrikanth05.github.io/ai-3d-benchmarks/aetheria.html) | [`aetheria.html`](./aetheria.html), built from [`aetheria/`](./aetheria) |
+| 17 | **AETHERIA: The Self-Mutating God-Box Terrarium** | [Play](https://vsrikanth05.github.io/ai-3d-benchmarks/?scene=aetheria) | [Standalone](https://vsrikanth05.github.io/ai-3d-benchmarks/aetheria.html) | [`aetheria.html`](./aetheria.html), built from [`aetheria/`](./aetheria) · [Demo video](https://vsrikanth05.github.io/ai-3d-benchmarks/media/aetheria-demo.mp4) |
 
 ## Skills, Tools & Tech Stack Used
 

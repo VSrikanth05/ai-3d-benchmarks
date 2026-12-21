@@ -4,6 +4,10 @@ A floating mossy island with a custom GLSL liquid pool, glowing crystals and rea
 
 **Play it:** https://vsrikanth05.github.io/ai-3d-benchmarks/aetheria.html
 
+[![Watch the demo: 12 typed prompts in 1 minute 37 seconds](https://vsrikanth05.github.io/ai-3d-benchmarks/media/aetheria-demo.jpg)](https://vsrikanth05.github.io/ai-3d-benchmarks/media/aetheria-demo.mp4)
+
+[Watch the demo](https://vsrikanth05.github.io/ai-3d-benchmarks/media/aetheria-demo.mp4) (1:37, no sound): 12 typed prompts in offline mode. It was rendered frame by frame, so it is smoother than live play.
+
 ## Things to type
 
 - `turn the water into calm liquid mercury at sunset`
